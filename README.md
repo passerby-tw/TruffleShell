@@ -15,14 +15,14 @@ mvn -version
 
 ## Build and run
 
-From the repository root, build and launch the default JAR. The first build downloads Maven dependencies.
+From the repository root, build and launch the shell. The first build downloads Maven dependencies.
 
 ```sh
 mvn clean package
-java -jar runtime/target/truffleshell.jar
+java -jar dist/target/truffleshell/truffleshell.jar
 ```
 
-The executable JAR includes GraalJS and TBox. Startup runs `tbox:init` and opens `tsh` on the host console. Shut down a running instance before replacing its JAR.
+Maven packaging writes the executable to `dist/target/truffleshell/truffleshell.jar`. The default build includes TBox and GraalJS. Shut down a running instance before replacing its JAR.
 
 ```text
 tsh> pwd
@@ -49,11 +49,20 @@ mvn -Pall clean package
 java -jar dist/target/truffleshell/truffleshell.jar
 ```
 
-Profiles use the same executable JAR and place optional runtimes in its sibling `lib/` directory. Match those JARs to the SDK version used to build TruffleShell. Keep `truffleshell.jar`, `lib/`, and `share/` together when moving the distribution. Optional runtimes initialize when first used. `runtime list` shows the available languages and the coreutils path.
+Profiles add runtime JARs under `dist/target/truffleshell/lib/`. Packaging refreshes those JARs and the coreutils bundle for the selected profiles. Keep `truffleshell.jar`, `lib/`, and any `share/` directory together when moving the distribution.
+
+Optional runtimes initialize on first use. Run `runtime list` to check which runtimes the current shell can use. `Espresso: not installed` means Java commands are unavailable in that launch layout.
 
 ## Run Java applications
 
-Use `-Pjava` or `-Pall`. Existing Java applications can run from their compiled classes or JAR without source changes or a JVK dependency. Compatibility depends on the guest JDK and the Java APIs supported by Espresso.
+Build with Espresso and start the distribution from the repository root. The `-Pall` profile also provides Espresso.
+
+```sh
+mvn -Pjava clean package
+java -jar dist/target/truffleshell/truffleshell.jar
+```
+
+At the `tsh>` prompt, use `java -version` to check the Guest JVM. The managed launcher rejects `java --version`.
 
 ```text
 tsh> java -version
@@ -62,7 +71,7 @@ tsh> java application.jar
 tsh> java -cp ./classes com.example.Main
 ```
 
-`java` is a shell launcher keyword. JVK runs the requested main method in an Espresso JVP. Relative paths are resolved against the current `tsh` working directory. Espresso uses the host JVM's `java.home` by default and accepts a compatible, complete JDK for one invocation.
+`java` is a shell launcher keyword. JVK runs the requested main method in an Espresso JVP. Existing applications can run from compiled classes or a JAR without source changes or a JVK dependency. Compatibility depends on the guest JDK and the Java APIs Espresso supports. Relative paths use the current `tsh` working directory. Espresso uses the host JVM's `java.home` by default and accepts a compatible, complete JDK for one invocation.
 
 ```text
 tsh> java --java.JavaHome=/path/to/jdk -version
@@ -186,15 +195,15 @@ On a host JDK with Leyden support, train the host JVM with representative comman
 
 ```sh
 java --add-modules=jdk.internal.vm.ci -Xmx3g \
-  -XX:AOTCacheOutput=runtime/target/truffleshell.aot \
-  -jar runtime/target/truffleshell.jar
+  -XX:AOTCacheOutput=dist/target/truffleshell.aot \
+  -jar dist/target/truffleshell/truffleshell.jar
 
 java --add-modules=jdk.internal.vm.ci -Xmx3g \
-  -XX:AOTMode=on -XX:AOTCache=runtime/target/truffleshell.aot -Xlog:aot \
-  -jar runtime/target/truffleshell.jar
+  -XX:AOTMode=on -XX:AOTCache=dist/target/truffleshell.aot -Xlog:aot \
+  -jar dist/target/truffleshell/truffleshell.jar
 ```
 
-Use the same host JDK build, executable JAR, runtime dependencies, and JVM settings for both runs. For an optional distribution, point both commands to `dist/target/truffleshell/truffleshell.jar` and use a separate cache for that configuration. Train again after changing the JDK or rebuilding the JAR. Java JVPs still initialize their own Espresso Contexts.
+Use the same host JDK build, executable JAR, runtime dependencies, and JVM settings for both runs. Use a separate cache for each profile configuration. Train again after changing the JDK or rebuilding the JAR. Java JVPs still initialize their own Espresso Contexts.
 
 ## Source layout
 
@@ -204,7 +213,7 @@ Use the same host JDK build, executable JAR, runtime dependencies, and JVM setti
 | [core](core/) | Process lifecycle, runtime policy, and VTS |
 | [guest-bootstrap](guest-bootstrap/) | Java guest API provider, I/O, and AWT adapters |
 | [runtime](runtime/) | Host launcher, runtime adapters, and [TBox](runtime/src/main/resources/META-INF/truffleshell/tbox/) |
-| [dist](dist/) | Maven distribution profiles and optional dependencies |
+| [dist](dist/) | Executable JAR assembly and optional runtime profiles |
 
 Apps that use JVK features can depend on `jvk-api` with Maven `provided` scope. TruffleShell supplies the API and its guest provider at runtime. `JvkSystem.runApplet` is deprecated. Use `spawn` followed by `waitOutcome` for new managed launches.
 

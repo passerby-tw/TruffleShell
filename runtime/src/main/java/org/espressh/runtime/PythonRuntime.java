@@ -9,10 +9,12 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.LongConsumer;
 import org.espressh.core.ErrorCode;
 import org.espressh.core.KernelException;
 import org.espressh.core.LaunchRequest;
 import org.espressh.core.ProcessIo;
+import org.espressh.core.ProcessRecord;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.EnvironmentAccess;
@@ -22,10 +24,15 @@ import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.io.IOAccess;
 
-/** Fixed-policy GraalPy entry. Execution, foreground and cleanup remain owned by the JVP. */
-final class PythonRuntime {
-  private static final String PYTHON = "python";
-  private static final Source ENTRY = Source.newBuilder(PYTHON, """
+/**
+ * Optional GraalPy runtime ({@code jvk-python}) implementing {@link JvpRuntime}. Execution,
+ * cooperative {@code KeyboardInterrupt} delivery, foreground ownership, and cleanup remain bound to
+ * the JVP.
+ */
+final class PythonRuntime implements JvpRuntime {
+  static final String PYTHON = "python";
+  static final String ENTRY = ":python";
+  private static final Source ENTRY_SOURCE = Source.newBuilder(PYTHON, """
       def _espressh_entry(mode, source):
           import sys
           import __main__
@@ -89,7 +96,136 @@ final class PythonRuntime {
       _espressh_entry
       """, "<espressh-python>").internal(true).buildLiteral();
 
-  private PythonRuntime() {}
+  private Engine engine;
+  private boolean closed;
+
+  @Override
+  public String id() {
+    return PYTHON;
+  }
+
+  @Override
+  public synchronized Engine engine() {
+    if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Python runtime is closed");
+    if (!"Linux".equals(System.getProperty("os.name"))
+        || !"amd64".equals(System.getProperty("os.arch"))
+        || !"GraalVM Community".equals(System.getProperty("java.vendor"))
+        || !"25.0.5.0.3".equals(System.getProperty("java.version")))
+      throw new KernelException(
+          ErrorCode.COMMAND_NOT_AVAILABLE,
+          "Python requires Linux x86_64 and GraalVM Community JDK 25.0.5.0.3");
+    if (engine == null) {
+      try {
+        engine = newEngine();
+      } catch (KernelException unavailable) {
+        throw unavailable;
+      } catch (RuntimeException | LinkageError unavailable) {
+        throw new KernelException(
+            ErrorCode.START_FAILED, "Cannot load the Python runtime", unavailable);
+      }
+    }
+    return engine;
+  }
+
+  @Override
+  public synchronized void close() {
+    if (closed) return;
+    closed = true;
+    if (engine != null) {
+      engine.close();
+      engine = null;
+    }
+  }
+
+  Launch prepare(
+      Invocation invocation,
+      LongConsumer attachForeground,
+      LongConsumer interruptInput,
+      LongConsumer clearInterrupt) {
+    return new Launch(engine(), invocation, attachForeground, interruptInput, clearInterrupt);
+  }
+
+  final class Launch implements JvpRuntime.Launch {
+    private final Engine sharedEngine;
+    private final Invocation invocation;
+    private final LongConsumer attachForeground;
+    private final LongConsumer interruptInput;
+    private final LongConsumer clearInterrupt;
+    private Session session;
+    private boolean interruptPending;
+    private boolean aborted;
+
+    Launch(
+        Engine sharedEngine,
+        Invocation invocation,
+        LongConsumer attachForeground,
+        LongConsumer interruptInput,
+        LongConsumer clearInterrupt) {
+      this.sharedEngine = sharedEngine;
+      this.invocation = invocation;
+      this.attachForeground = attachForeground;
+      this.interruptInput = interruptInput;
+      this.clearInterrupt = clearInterrupt;
+    }
+
+    @Override
+    public LongConsumer attachForeground() {
+      return attachForeground;
+    }
+
+    @Override
+    public Context create(ProcessRecord process, ProcessIo io, Object sys) {
+      return PythonRuntime.create(sharedEngine, invocation, process.request(), io);
+    }
+
+    @Override
+    public int run(Context context, ProcessRecord process, ProcessIo io, Object sys)
+        throws IOException {
+      var created =
+          new Session(
+              context,
+              invocation,
+              io,
+              sys,
+              () -> interruptInput.accept(process.pid()),
+              () -> clearInterrupt.accept(process.pid()));
+      boolean pending;
+      synchronized (this) {
+        if (aborted) return 130;
+        session = created;
+        pending = interruptPending;
+      }
+      if (pending) created.interrupt();
+      try {
+        return created.run();
+      } finally {
+        synchronized (this) {
+          session = null;
+        }
+      }
+    }
+
+    @Override
+    public Runnable interruptHook() {
+      return () -> {
+        Session active;
+        synchronized (this) {
+          if (aborted) return;
+          active = session;
+          if (active == null) {
+            interruptPending = true;
+            return;
+          }
+        }
+        active.interrupt();
+      };
+    }
+
+    @Override
+    public synchronized void abort() {
+      aborted = true;
+    }
+  }
 
   private static final String PYTHON_MINOR = "3.13";
 
@@ -284,7 +420,7 @@ final class PythonRuntime {
       try {
         context.getPolyglotBindings().putMember("sys", sys);
         context.initialize(PYTHON);
-        var entry = context.eval(ENTRY);
+        var entry = context.eval(ENTRY_SOURCE);
         synchronized (this) {
           target = instrument.target();
           if (pending) sendInterrupt(false);

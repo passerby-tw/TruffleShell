@@ -15,14 +15,12 @@ COPY guest-bootstrap/ ./guest-bootstrap/
 COPY runtime/ ./runtime/
 COPY dist/ ./dist/
 RUN if [ -n "${MAVEN_PROFILES}" ]; then \
-      mvn -B -ntp -P"${MAVEN_PROFILES}" package \
-      && mkdir -p /out \
-      && cp -a dist/target/truffleshell/. /out/; \
+      mvn -B -ntp -P"${MAVEN_PROFILES}" package; \
     else \
-      mvn -B -ntp package \
-      && mkdir -p /out \
-      && cp runtime/target/truffleshell.jar /out/truffleshell.jar; \
-    fi
+      mvn -B -ntp package; \
+    fi \
+    && mkdir -p /out \
+    && cp -a dist/target/truffleshell/. /out/
 
 FROM ${GRAALVM_IMAGE} AS runtime
 

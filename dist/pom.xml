@@ -24,7 +24,6 @@
       <groupId>org.espressh</groupId>
       <artifactId>espressh-runtime</artifactId>
       <version>${project.version}</version>
-      <scope>provided</scope>
     </dependency>
   </dependencies>
   <build>
@@ -104,6 +103,76 @@
         </plugin>
       </plugins>
     </pluginManagement>
+    <!-- Shade the shell once. The profiles supply optional runtimes as sidecar JARs. -->
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-clean-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>clean-distribution-runtimes</id>
+            <phase>prepare-package</phase>
+            <goals><goal>clean</goal></goals>
+            <configuration>
+              <excludeDefaultDirectories>true</excludeDefaultDirectories>
+              <filesets>
+                <fileset>
+                  <directory>${espressh.distribution}/lib</directory>
+                  <includes><include>*.jar</include></includes>
+                </fileset>
+                <fileset>
+                  <directory>${espressh.distribution}/share/wasm</directory>
+                  <includes>
+                    <include>coreutils.wasm</include>
+                    <include>LICENSE</include>
+                  </includes>
+                </fileset>
+              </filesets>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-shade-plugin</artifactId>
+        <version>3.6.1</version>
+        <executions>
+          <execution>
+            <phase>package</phase>
+            <goals>
+              <goal>shade</goal>
+            </goals>
+            <configuration>
+              <outputFile>${espressh.distribution}/truffleshell.jar</outputFile>
+              <createDependencyReducedPom>false</createDependencyReducedPom>
+              <filters>
+                <filter>
+                  <artifact>*:*</artifact>
+                  <excludes>
+                    <exclude>module-info.class</exclude>
+                    <exclude>META-INF/versions/**/module-info.class</exclude>
+                    <exclude>META-INF/*.SF</exclude>
+                    <exclude>META-INF/*.RSA</exclude>
+                    <exclude>META-INF/*.DSA</exclude>
+                    <exclude>META-INF/INDEX.LIST</exclude>
+                  </excludes>
+                </filter>
+              </filters>
+              <transformers>
+                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer" />
+                <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+                  <mainClass>org.espressh.runtime.TruffleShell</mainClass>
+                  <manifestEntries>
+                    <Multi-Release>true</Multi-Release>
+                    <Class-Path>lib/wasm-language-${graalvm.version}.jar lib/espresso-language-${graalvm.version}.jar lib/espresso-libs-resources-${graalvm.version}.jar lib/espresso-shared-${graalvm.version}.jar lib/truffle-nfi-${graalvm.version}.jar lib/truffle-nfi-libffi-${graalvm.version}.jar lib/truffle-nfi-panama-${graalvm.version}.jar lib/llvm-api-${graalvm.version}.jar lib/llvm-language-${graalvm.version}.jar lib/llvm-language-native-${graalvm.version}.jar lib/llvm-language-native-resources-${graalvm.version}.jar lib/llvm-language-nfi-${graalvm.version}.jar lib/antlr4-${graalvm.version}.jar lib/python-language-${graalvm.version}.jar lib/python-resources-${graalvm.version}.jar lib/xz-${graalvm.version}.jar lib/profiler-tool-${graalvm.version}.jar</Class-Path>
+                  </manifestEntries>
+                </transformer>
+              </transformers>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+    </plugins>
   </build>
   <profiles>
     <profile>
@@ -113,7 +182,7 @@
           <groupId>org.graalvm.wasm</groupId>
           <artifactId>wasm-language</artifactId>
           <version>${graalvm.version}</version>
-          <scope>runtime</scope>
+          <scope>provided</scope>
         </dependency>
       </dependencies>
       <build>
@@ -124,23 +193,6 @@
             <version>3.8.1</version>
             <executions>
               <execution>
-                <id>copy-truffleshell</id>
-                <phase>package</phase>
-                <goals><goal>copy</goal></goals>
-                <configuration>
-                  <artifactItems>
-                    <artifactItem>
-                      <groupId>org.espressh</groupId>
-                      <artifactId>espressh-runtime</artifactId>
-                      <version>${project.version}</version>
-                      <outputDirectory>${espressh.distribution}</outputDirectory>
-                      <destFileName>truffleshell.jar</destFileName>
-                      <overWrite>true</overWrite>
-                    </artifactItem>
-                  </artifactItems>
-                </configuration>
-              </execution>
-              <execution>
                 <id>copy-wasm-runtime</id>
                 <phase>package</phase>
                 <goals><goal>copy-dependencies</goal></goals>
@@ -148,7 +200,7 @@
                   <!-- The runtime JAR already provides the shared Graal stack and GraalJS. -->
                   <includeArtifactIds>wasm-language</includeArtifactIds>
                   <includeTypes>jar</includeTypes>
-                  <includeScope>runtime</includeScope>
+                  <includeScope>provided</includeScope>
                   <outputDirectory>${espressh.distribution}/lib</outputDirectory>
                 </configuration>
               </execution>
@@ -169,7 +221,7 @@
           <artifactId>java-community</artifactId>
           <version>${graalvm.version}</version>
           <type>pom</type>
-          <scope>runtime</scope>
+          <scope>provided</scope>
         </dependency>
       </dependencies>
       <build>
@@ -180,30 +232,13 @@
             <version>3.8.1</version>
             <executions>
               <execution>
-                <id>copy-truffleshell</id>
-                <phase>package</phase>
-                <goals><goal>copy</goal></goals>
-                <configuration>
-                  <artifactItems>
-                    <artifactItem>
-                      <groupId>org.espressh</groupId>
-                      <artifactId>espressh-runtime</artifactId>
-                      <version>${project.version}</version>
-                      <outputDirectory>${espressh.distribution}</outputDirectory>
-                      <destFileName>truffleshell.jar</destFileName>
-                      <overWrite>true</overWrite>
-                    </artifactItem>
-                  </artifactItems>
-                </configuration>
-              </execution>
-              <execution>
                 <id>copy-java-runtime</id>
                 <phase>package</phase>
                 <goals><goal>copy-dependencies</goal></goals>
                 <configuration>
                   <includeArtifactIds>${espresso.lib.artifacts}</includeArtifactIds>
                   <includeTypes>jar</includeTypes>
-                  <includeScope>runtime</includeScope>
+                  <includeScope>provided</includeScope>
                   <outputDirectory>${espressh.distribution}/lib</outputDirectory>
                 </configuration>
               </execution>
@@ -220,7 +255,7 @@
           <artifactId>python</artifactId>
           <version>${graalvm.version}</version>
           <type>pom</type>
-          <scope>runtime</scope>
+          <scope>provided</scope>
         </dependency>
       </dependencies>
       <build>
@@ -231,23 +266,6 @@
             <version>3.8.1</version>
             <executions>
               <execution>
-                <id>copy-truffleshell</id>
-                <phase>package</phase>
-                <goals><goal>copy</goal></goals>
-                <configuration>
-                  <artifactItems>
-                    <artifactItem>
-                      <groupId>org.espressh</groupId>
-                      <artifactId>espressh-runtime</artifactId>
-                      <version>${project.version}</version>
-                      <outputDirectory>${espressh.distribution}</outputDirectory>
-                      <destFileName>truffleshell.jar</destFileName>
-                      <overWrite>true</overWrite>
-                    </artifactItem>
-                  </artifactItems>
-                </configuration>
-              </execution>
-              <execution>
                 <id>copy-python-runtime</id>
                 <phase>package</phase>
                 <goals><goal>copy-dependencies</goal></goals>
@@ -255,7 +273,7 @@
                   <!-- The runtime JAR already provides the shared Graal stack, GraalJS, regex, and icu4j. -->
                   <includeArtifactIds>${python.lib.artifacts}</includeArtifactIds>
                   <includeTypes>jar</includeTypes>
-                  <includeScope>runtime</includeScope>
+                  <includeScope>provided</includeScope>
                   <outputDirectory>${espressh.distribution}/lib</outputDirectory>
                 </configuration>
               </execution>
@@ -266,34 +284,6 @@
     </profile>
     <profile>
       <id>js</id>
-      <build>
-        <plugins>
-          <plugin>
-            <groupId>org.apache.maven.plugins</groupId>
-            <artifactId>maven-dependency-plugin</artifactId>
-            <version>3.8.1</version>
-            <executions>
-              <execution>
-                <id>copy-truffleshell</id>
-                <phase>package</phase>
-                <goals><goal>copy</goal></goals>
-                <configuration>
-                  <artifactItems>
-                    <artifactItem>
-                      <groupId>org.espressh</groupId>
-                      <artifactId>espressh-runtime</artifactId>
-                      <version>${project.version}</version>
-                      <outputDirectory>${espressh.distribution}</outputDirectory>
-                      <destFileName>truffleshell.jar</destFileName>
-                      <overWrite>true</overWrite>
-                    </artifactItem>
-                  </artifactItems>
-                </configuration>
-              </execution>
-            </executions>
-          </plugin>
-        </plugins>
-      </build>
     </profile>
     <profile>
       <id>all</id>
@@ -302,21 +292,21 @@
           <groupId>org.graalvm.wasm</groupId>
           <artifactId>wasm-language</artifactId>
           <version>${graalvm.version}</version>
-          <scope>runtime</scope>
+          <scope>provided</scope>
         </dependency>
         <dependency>
           <groupId>org.graalvm.polyglot</groupId>
           <artifactId>java-community</artifactId>
           <version>${graalvm.version}</version>
           <type>pom</type>
-          <scope>runtime</scope>
+          <scope>provided</scope>
         </dependency>
         <dependency>
           <groupId>org.graalvm.polyglot</groupId>
           <artifactId>python</artifactId>
           <version>${graalvm.version}</version>
           <type>pom</type>
-          <scope>runtime</scope>
+          <scope>provided</scope>
         </dependency>
       </dependencies>
       <build>
@@ -327,23 +317,6 @@
             <version>3.8.1</version>
             <executions>
               <execution>
-                <id>copy-truffleshell</id>
-                <phase>package</phase>
-                <goals><goal>copy</goal></goals>
-                <configuration>
-                  <artifactItems>
-                    <artifactItem>
-                      <groupId>org.espressh</groupId>
-                      <artifactId>espressh-runtime</artifactId>
-                      <version>${project.version}</version>
-                      <outputDirectory>${espressh.distribution}</outputDirectory>
-                      <destFileName>truffleshell.jar</destFileName>
-                      <overWrite>true</overWrite>
-                    </artifactItem>
-                  </artifactItems>
-                </configuration>
-              </execution>
-              <execution>
                 <id>copy-all-runtimes</id>
                 <phase>package</phase>
                 <goals><goal>copy-dependencies</goal></goals>
@@ -351,7 +324,7 @@
                   <!-- The runtime JAR already provides the shared Graal stack, GraalJS, regex, and icu4j. -->
                   <includeArtifactIds>wasm-language,${espresso.lib.artifacts},${python.lib.artifacts}</includeArtifactIds>
                   <includeTypes>jar</includeTypes>
-                  <includeScope>runtime</includeScope>
+                  <includeScope>provided</includeScope>
                   <outputDirectory>${espressh.distribution}/lib</outputDirectory>
                 </configuration>
               </execution>

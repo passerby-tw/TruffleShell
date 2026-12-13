@@ -404,7 +404,7 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
       boolean script = python || wasm || entry.equals(RuntimeProvider.JAVASCRIPT_ENTRY);
       boolean tboxApplet = JavaScriptRuntime.isTboxAppletEntry(entry);
       String language = python ? "Python" : wasm ? "WebAssembly" : "JavaScript";
-      RuntimeProvider.ScriptLaunch scriptLaunch = null;
+      JvpRuntime.Launch scriptLaunch = null;
       RuntimeProfile profile = null;
       if (script) {
         scriptLaunch = prepareScriptLaunch(request, entry, language);
@@ -514,7 +514,7 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
     }
   }
 
-  private RuntimeProvider.ScriptLaunch prepareScriptLaunch(
+  private JvpRuntime.Launch prepareScriptLaunch(
       LaunchRequest request, String entry, String language) {
     if (!shellCaller || terminal < 0 || vts.foreground(terminal) != caller
         || vts.closing(terminal))

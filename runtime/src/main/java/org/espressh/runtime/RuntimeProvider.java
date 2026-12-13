@@ -17,21 +17,21 @@ import org.graalvm.polyglot.*;
 
 /**
  * Language-neutral JVP execution provider coordinating {@link JvpRuntime} implementations
- * ({@link EspressoRuntime}, {@link JavaScriptRuntime}, {@link WasmRuntime}, and GraalPy) under
- * unified MAIN_BOUND lifecycle, IO redirection, interruption, and confirmed cleanup. No methods of
- * this class are exported to Guest code.
+ * ({@link EspressoRuntime}, {@link JavaScriptRuntime}, {@link WasmRuntime}, and {@link
+ * PythonRuntime}) under unified MAIN_BOUND lifecycle, IO redirection, interruption, and confirmed
+ * cleanup. No methods of this class are exported to Guest code.
  */
 public final class RuntimeProvider implements AutoCloseable {
   private static final boolean TRACE_WORKERS = Boolean.getBoolean("espressh.worker.trace");
 
-  static final String PYTHON_ENTRY = ":python";
+  static final String PYTHON_ENTRY = PythonRuntime.ENTRY;
   static final String JAVASCRIPT_ENTRY = ":js";
   static final String WASM_ENTRY = WasmRuntime.ENTRY;
 
   private final EspressoRuntime espressoRuntime;
   private final JavaScriptRuntime javascriptRuntime = new JavaScriptRuntime();
   private final WasmRuntime wasmRuntime = new WasmRuntime();
-  private Engine pythonEngine;
+  private final PythonRuntime pythonRuntime = new PythonRuntime();
 
   private final ConcurrentHashMap<Long, Execution> executions = new ConcurrentHashMap<>();
   private boolean closed;
@@ -101,79 +101,42 @@ public final class RuntimeProvider implements AutoCloseable {
     return start(process, profile, io, sys, true, null);
   }
 
-  sealed interface ScriptLaunch permits PythonLaunch, RuntimeLaunch {
-    java.util.function.LongConsumer attachForeground();
-  }
-
-  record RuntimeLaunch(JvpRuntime.Launch launch) implements ScriptLaunch {
-    @Override
-    public java.util.function.LongConsumer attachForeground() {
-      return launch.attachForeground();
-    }
-  }
-
-  synchronized RuntimeLaunch prepareJavaScript(
+  synchronized JvpRuntime.Launch prepareJavaScript(
       LaunchRequest request, java.util.function.LongConsumer attachForeground) {
     if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
     var invocation = JavaScriptRuntime.parse(request);
-    return new RuntimeLaunch(javascriptRuntime.prepare(invocation, attachForeground));
+    return javascriptRuntime.prepare(invocation, attachForeground);
   }
 
-  synchronized RuntimeLaunch prepareJavaScriptSystem(
+  synchronized JvpRuntime.Launch prepareJavaScriptSystem(
       JavaScriptRuntime.Role role, LaunchRequest request, Path bootArtifact) {
     if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
     var invocation = JavaScriptRuntime.systemInvocation(role, request, bootArtifact);
-    return new RuntimeLaunch(javascriptRuntime.prepare(invocation, null));
+    return javascriptRuntime.prepare(invocation, null);
   }
 
-  synchronized RuntimeLaunch prepareTboxApplet(
+  synchronized JvpRuntime.Launch prepareTboxApplet(
       LaunchRequest request, Path bootArtifact, java.util.function.LongConsumer attachForeground) {
     if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
     var invocation = JavaScriptRuntime.tboxAppletInvocation(request, bootArtifact);
-    return new RuntimeLaunch(javascriptRuntime.prepare(invocation, attachForeground));
+    return javascriptRuntime.prepare(invocation, attachForeground);
   }
 
-  synchronized RuntimeLaunch prepareWasm(
+  synchronized JvpRuntime.Launch prepareWasm(
       LaunchRequest request, java.util.function.LongConsumer attachForeground) {
     if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
     var invocation = WasmRuntime.parse(request);
-    return new RuntimeLaunch(wasmRuntime.prepare(invocation, attachForeground));
+    return wasmRuntime.prepare(invocation, attachForeground);
   }
 
-  record PythonLaunch(
-      Engine engine,
-      PythonRuntime.Invocation invocation,
-      java.util.function.LongConsumer attachForeground,
-      java.util.function.LongConsumer interruptInput,
-      java.util.function.LongConsumer clearInterrupt)
-      implements ScriptLaunch {}
-
-  synchronized PythonLaunch preparePython(
+  synchronized JvpRuntime.Launch preparePython(
       LaunchRequest request,
       java.util.function.LongConsumer attachForeground,
       java.util.function.LongConsumer interruptInput,
       java.util.function.LongConsumer clearInterrupt) {
     if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
-    if (!"Linux".equals(System.getProperty("os.name"))
-        || !"amd64".equals(System.getProperty("os.arch"))
-        || !"GraalVM Community".equals(System.getProperty("java.vendor"))
-        || !"25.0.5.0.3".equals(System.getProperty("java.version")))
-      throw new KernelException(
-          ErrorCode.COMMAND_NOT_AVAILABLE,
-          "Python requires Linux x86_64 and GraalVM Community JDK 25.0.5.0.3");
     var invocation = PythonRuntime.parse(request);
-    if (pythonEngine == null) {
-      try {
-        pythonEngine = PythonRuntime.newEngine();
-      } catch (KernelException unavailable) {
-        throw unavailable;
-      } catch (RuntimeException | LinkageError unavailable) {
-        throw new KernelException(
-            ErrorCode.START_FAILED, "Cannot load the Python runtime", unavailable);
-      }
-    }
-    return new PythonLaunch(
-        pythonEngine, invocation, attachForeground, interruptInput, clearInterrupt);
+    return pythonRuntime.prepare(invocation, attachForeground, interruptInput, clearInterrupt);
   }
 
   synchronized Execution start(
@@ -181,8 +144,8 @@ public final class RuntimeProvider implements AutoCloseable {
       RuntimeProfile profile,
       ProcessIo io,
       Object sys,
-      ScriptLaunch script) {
-    return start(process, profile, io, sys, false, script);
+      JvpRuntime.Launch launch) {
+    return start(process, profile, io, sys, false, launch);
   }
 
   private Execution start(
@@ -191,12 +154,12 @@ public final class RuntimeProvider implements AutoCloseable {
       ProcessIo io,
       Object sys,
       boolean appletWorker,
-      ScriptLaunch script) {
+      JvpRuntime.Launch launch) {
     Objects.requireNonNull(process);
     Objects.requireNonNull(io);
     Objects.requireNonNull(sys);
     if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
-    if (script == null) {
+    if (launch == null) {
       Objects.requireNonNull(profile);
       if (!profile.id().equals(process.request().runtimeId()))
         throw new KernelException(ErrorCode.RUNTIME_NOT_FOUND, "Runtime profile mismatch");
@@ -208,12 +171,12 @@ public final class RuntimeProvider implements AutoCloseable {
     if (executions.containsKey(process.pid()))
       throw new KernelException(ErrorCode.INVALID_STATE, "PID already has an execution");
     process.starting();
-    Execution execution = new Execution(process, profile, io, sys, appletWorker, script);
+    Execution execution = new Execution(process, profile, io, sys, appletWorker, launch);
     executions.put(process.pid(), execution);
     try {
-      if (script != null) {
+      if (launch != null) {
         onStarted.accept(execution);
-        if (script.attachForeground() != null) script.attachForeground().accept(process.pid());
+        if (launch.attachForeground() != null) launch.attachForeground().accept(process.pid());
       }
       execution.worker.start();
     } catch (RuntimeException | Error failure) {
@@ -228,7 +191,7 @@ public final class RuntimeProvider implements AutoCloseable {
       execution.cleanup.complete(null);
       throw failure;
     }
-    if (script == null) onStarted.accept(execution);
+    if (launch == null) onStarted.accept(execution);
     return execution;
   }
 
@@ -242,9 +205,7 @@ public final class RuntimeProvider implements AutoCloseable {
     private final Thread worker;
     private final CompletableFuture<Void> cleanup = new CompletableFuture<>();
     private final boolean appletWorker;
-    private final ScriptLaunch script;
-    private PythonRuntime.Session pythonSession;
-    private boolean pythonInterruptPending;
+    private final JvpRuntime.Launch launch;
     private final LinkedBlockingQueue<AppletCommand> commands = new LinkedBlockingQueue<>();
     private volatile AppletCommand activeCommand;
     private volatile Value cooperativeDispatcher;
@@ -265,14 +226,14 @@ public final class RuntimeProvider implements AutoCloseable {
         ProcessIo io,
         Object sys,
         boolean appletWorker,
-        ScriptLaunch script) {
+        JvpRuntime.Launch launch) {
       this.process = process;
       this.profile = profile;
       this.io = io;
       this.sys = sys;
       this.graphics = new org.espressh.runtime.graphics.HostGraphicsService(process.pid());
       this.appletWorker = appletWorker;
-      this.script = script;
+      this.launch = launch;
       environment = new EnvironmentState(process.request().environment());
       worker = new Thread(this::run, "jvp-" + process.pid());
     }
@@ -367,25 +328,14 @@ public final class RuntimeProvider implements AutoCloseable {
     }
 
     Runnable runtimeInterrupt() {
-      if (script instanceof RuntimeLaunch runtimeLaunch) {
-        return runtimeLaunch.launch().interruptHook();
-      }
-      return pythonInterrupt();
-    }
-
-    Runnable pythonInterrupt() {
-      if (!(script instanceof PythonLaunch)) return null;
+      if (launch == null) return null;
+      Runnable hook = launch.interruptHook();
+      if (hook == null) return null;
       return () -> {
-        PythonRuntime.Session session;
         synchronized (this) {
           if (stop || contextClosing || cleanup.isDone()) return;
-          session = pythonSession;
-          if (session == null) {
-            pythonInterruptPending = true;
-            return;
-          }
         }
-        session.interrupt();
+        hook.run();
       };
     }
 
@@ -513,7 +463,7 @@ public final class RuntimeProvider implements AutoCloseable {
       if (firstStop) traceWorker("STOP_REQUEST", true);
       try {
         unblockIo.run();
-        if (script instanceof RuntimeLaunch runtimeLaunch) runtimeLaunch.launch().abort();
+        if (launch != null) launch.abort();
         if (sys instanceof JvkProcessApi api) api.unblockProcessIo();
         io.unblockBorrowedWriters();
         graphics.beginClose();
@@ -601,9 +551,9 @@ public final class RuntimeProvider implements AutoCloseable {
               "Cannot open redirected output: " + failure.getMessage(),
               failure);
         }
-        if (script instanceof RuntimeLaunch runtimeLaunch) {
+        if (launch != null) {
           timing.begin(CONTEXT_BUILD);
-          created = runtimeLaunch.launch().create(process, io, sys);
+          created = launch.create(process, io, sys);
           synchronized (this) {
             context = created;
             if (stop) throw new StoppedBeforeEntry();
@@ -612,38 +562,8 @@ public final class RuntimeProvider implements AutoCloseable {
             ready.complete(null);
           }
           timing.begin(MAIN);
-          int exitCode = runtimeLaunch.launch().run(created, process, io, sys);
+          int exitCode = launch.run(created, process, io, sys);
           result = ProcessOutcome.exited(exitCode);
-          return;
-        }
-        if (script instanceof PythonLaunch python) {
-          timing.begin(CONTEXT_BUILD);
-          created = PythonRuntime.create(python.engine(), python.invocation(), request, io);
-          synchronized (this) {
-            context = created;
-            if (stop) throw new StoppedBeforeEntry();
-          }
-          timing.begin(HOST_BINDINGS);
-          var session =
-              new PythonRuntime.Session(
-                  created,
-                  python.invocation(),
-                  io,
-                  sys,
-                  () -> python.interruptInput().accept(process.pid()),
-                  () -> python.clearInterrupt().accept(process.pid()));
-          boolean pending;
-          synchronized (this) {
-            if (stop) throw new StoppedBeforeEntry();
-            pythonSession = session;
-            pending = pythonInterruptPending;
-            process.running();
-            entryStarted = true;
-            ready.complete(null);
-          }
-          if (pending) session.interrupt();
-          timing.begin(MAIN);
-          result = ProcessOutcome.exited(session.run());
           return;
         }
         timing.begin(ENTRY_RESOLVE);
@@ -701,7 +621,7 @@ public final class RuntimeProvider implements AutoCloseable {
         // Both a returned main and a failed Java boot can leave Guest threads running.
         // Cancellation for cleanup alone preserves the original process outcome.
         boolean cancelOnClose =
-            script != null
+            launch != null
                 || diagnosticCause == null
                 || (initializingJava[0]
                     && result != null
@@ -769,7 +689,6 @@ public final class RuntimeProvider implements AutoCloseable {
           synchronized (this) {
             context = null;
             cooperativeDispatcher = null;
-            pythonSession = null;
           }
           if (result == null)
             result = ProcessOutcome.failed(ErrorCode.START_FAILED, "No runtime result");
@@ -818,7 +737,7 @@ public final class RuntimeProvider implements AutoCloseable {
           wasmRuntime.close();
         }
       } finally {
-        if (pythonEngine != null) pythonEngine.close();
+        pythonRuntime.close();
       }
     } finally {
       espressoRuntime.close();
