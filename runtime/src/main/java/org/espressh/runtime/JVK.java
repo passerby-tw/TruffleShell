@@ -12,10 +12,10 @@ public final class JVK implements AutoCloseable {
   private final KernelOwnership ownership;
   private final ProcessTable processes = new ProcessTable();
   private final RuntimeCatalog runtimes;
-  private final EspressoRuntimeProvider provider;
+  private final RuntimeProvider provider;
   private final VirtualTerminalService terminals;
   private final ShutdownCoordinator shutdown = new ShutdownCoordinator(processes);
-  private final Map<Long, EspressoRuntimeProvider.Execution> executions = new ConcurrentHashMap<>();
+  private final Map<Long, RuntimeProvider.Execution> executions = new ConcurrentHashMap<>();
   private final Map<Long, Long> terminalOwners = new ConcurrentHashMap<>();
   private final Map<Long, VirtualTerminalService.CloseIntent> terminalCloses =
       new ConcurrentHashMap<>();
@@ -60,7 +60,7 @@ public final class JVK implements AutoCloseable {
     this.bootstrap = bootstrap.toAbsolutePath();
     this.bootFrontend = frontend;
     ownership = KernelOwnership.acquire();
-    EspressoRuntimeProvider created = null;
+    RuntimeProvider created = null;
     try {
       runtimes = new RuntimeCatalog(hostJavaHome, p -> validateHome(p.javaHome()));
       runtimes.refresh(
@@ -73,7 +73,7 @@ public final class JVK implements AutoCloseable {
                       System.getProperty("java.vendor"),
                       "espresso",
                       Map.of())));
-      created = new EspressoRuntimeProvider(bootstrap, this::track);
+      created = new RuntimeProvider(bootstrap, this::track);
       provider = created;
       terminals =
           VirtualTerminalService.withInterruptCapture(
@@ -89,7 +89,7 @@ public final class JVK implements AutoCloseable {
     }
   }
 
-  private void track(EspressoRuntimeProvider.Execution execution) {
+  private void track(RuntimeProvider.Execution execution) {
     executions.put(execution.process().pid(), execution);
     if (execution.terminalId() >= 0) {
       terminalOwners.put(execution.process().pid(), execution.terminalId());
@@ -124,7 +124,7 @@ public final class JVK implements AutoCloseable {
     return processes.records();
   }
 
-  public EspressoRuntimeProvider.Execution startInit(LaunchRequest request) {
+  public RuntimeProvider.Execution startInit(LaunchRequest request) {
     synchronized (processes) {
       if (JavaScriptRuntime.isInitEntry(request.argv().get(0))) {
         Path bootArtifact = request.classpath().isEmpty() ? bootstrap : request.classpath().get(0);
@@ -155,7 +155,7 @@ public final class JVK implements AutoCloseable {
 
   /** Trusted Host assembly entry; not a new sys member or Guest terminal capability. */
   public record TerminalExecution(
-      VirtualTerminalService.Terminal terminal, EspressoRuntimeProvider.Execution execution) {}
+      VirtualTerminalService.Terminal terminal, RuntimeProvider.Execution execution) {}
 
   public TerminalExecution startTerminal(
       long parent,
@@ -634,7 +634,7 @@ public final class JVK implements AutoCloseable {
   }
 
   private static void awaitCleanup(
-      EspressoRuntimeProvider.Execution execution, long deadline, List<Long> pending)
+      RuntimeProvider.Execution execution, long deadline, List<Long> pending)
       throws InterruptedException {
     try {
       execution

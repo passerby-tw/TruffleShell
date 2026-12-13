@@ -12,14 +12,14 @@ public final class TerminalAppletWorker implements AutoCloseable {
     private record Closure(String trigger,String thread,String cause) {}
     private final VirtualTerminalService vts;
     private final long terminalId,callerPid;
-    private final EspressoRuntimeProvider.Execution worker;
+    private final RuntimeProvider.Execution worker;
     private final ExecutorService dispatch;
     private final Queue<Command> commands=new ArrayDeque<>();
     private boolean draining,closed;
     private Closure firstClosure;
 
     public TerminalAppletWorker(VirtualTerminalService vts,long terminalId,long callerPid,
-                                EspressoRuntimeProvider.Execution worker) {
+                                RuntimeProvider.Execution worker) {
         this.vts=Objects.requireNonNull(vts);this.worker=Objects.requireNonNull(worker);
         if(worker.process().parentPid()!=callerPid || vts.foreground(terminalId)!=callerPid)
             throw new KernelException(ErrorCode.ACCESS_DENIED,"Worker is not owned by foreground caller");

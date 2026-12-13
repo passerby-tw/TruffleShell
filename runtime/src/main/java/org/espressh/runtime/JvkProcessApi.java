@@ -15,7 +15,7 @@ import org.graalvm.polyglot.proxy.*;
 /** Caller-bound projection of JVK's public process interface. Never exports Kernel objects. */
 public final class JvkProcessApi implements ProxyObject, AutoCloseable {
   private final ProcessTable table;
-  private final EspressoRuntimeProvider provider;
+  private final RuntimeProvider provider;
   private final Function<String, RuntimeProfile> profiles;
   private final VirtualTerminalService vts;
   private final long caller, terminal;
@@ -99,7 +99,7 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
 
   public JvkProcessApi(
       ProcessTable table,
-      EspressoRuntimeProvider provider,
+      RuntimeProvider provider,
       Function<String, RuntimeProfile> profiles,
       VirtualTerminalService vts,
       long terminal,
@@ -399,12 +399,12 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
       String entry = request.argv().get(0);
       if (JavaScriptRuntime.isInitEntry(entry))
         throw denied(entry + " is reserved for PID 1");
-      boolean python = entry.equals(EspressoRuntimeProvider.PYTHON_ENTRY);
-      boolean wasm = entry.equals(EspressoRuntimeProvider.WASM_ENTRY);
-      boolean script = python || wasm || entry.equals(EspressoRuntimeProvider.JAVASCRIPT_ENTRY);
+      boolean python = entry.equals(RuntimeProvider.PYTHON_ENTRY);
+      boolean wasm = entry.equals(RuntimeProvider.WASM_ENTRY);
+      boolean script = python || wasm || entry.equals(RuntimeProvider.JAVASCRIPT_ENTRY);
       boolean tboxApplet = JavaScriptRuntime.isTboxAppletEntry(entry);
       String language = python ? "Python" : wasm ? "WebAssembly" : "JavaScript";
-      EspressoRuntimeProvider.ScriptLaunch scriptLaunch = null;
+      RuntimeProvider.ScriptLaunch scriptLaunch = null;
       RuntimeProfile profile = null;
       JarEntryPlan packagedShell = null;
       if (script) {
@@ -520,7 +520,7 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
     }
   }
 
-  private EspressoRuntimeProvider.ScriptLaunch prepareScriptLaunch(
+  private RuntimeProvider.ScriptLaunch prepareScriptLaunch(
       LaunchRequest request, String entry, String language) {
     if (!shellCaller || terminal < 0 || vts.foreground(terminal) != caller
         || vts.closing(terminal))
@@ -529,9 +529,9 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
         || !request.runtimeId().equals(table.inspect(caller).request().runtimeId()))
       throw new KernelException(ErrorCode.CONFIG_ERROR, language + " takes no Java runtime or classpath");
     LongConsumer foreground = pid -> vts.pushForegroundFromShell(terminal, caller, pid);
-    if (entry.equals(EspressoRuntimeProvider.JAVASCRIPT_ENTRY))
+    if (entry.equals(RuntimeProvider.JAVASCRIPT_ENTRY))
       return provider.prepareJavaScript(request, foreground);
-    if (entry.equals(EspressoRuntimeProvider.WASM_ENTRY))
+    if (entry.equals(RuntimeProvider.WASM_ENTRY))
       return provider.prepareWasm(request, foreground);
     return provider.preparePython(request, foreground, pid -> {
       try { vts.interruptCommandInput(terminal, pid); }

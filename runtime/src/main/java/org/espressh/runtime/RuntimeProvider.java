@@ -1,6 +1,7 @@
 package org.espressh.runtime;
 
-import java.io.File;
+import static org.espressh.runtime.ExecutionTiming.Phase.*;
+
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -13,29 +14,43 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.espressh.core.*;
 import org.graalvm.polyglot.*;
-import org.graalvm.polyglot.io.IOAccess;
-import static org.espressh.runtime.ExecutionTiming.Phase.*;
 
 /**
- * Runtime module implementation with MAIN_BOUND lifetime. Pinned environment/ProcessHandle
- * substitutions are required before Engine creation. Production VTS and full standard Process API
- * enforcement remain incomplete. No methods of this class are exported to Guest code.
+ * Language-neutral JVP execution provider coordinating {@link JvpRuntime} implementations
+ * ({@link EspressoRuntime}, {@link JavaScriptRuntime}, {@link WasmRuntime}, and GraalPy) under
+ * unified MAIN_BOUND lifecycle, IO redirection, interruption, and confirmed cleanup. No methods of
+ * this class are exported to Guest code.
  */
-public final class EspressoRuntimeProvider implements AutoCloseable {
+public final class RuntimeProvider implements AutoCloseable {
   private static final boolean TRACE_WORKERS = Boolean.getBoolean("espressh.worker.trace");
-  private Engine engine;
-  private Engine pythonEngine;
+
+  static final String PYTHON_ENTRY = ":python";
+  static final String JAVASCRIPT_ENTRY = ":js";
+  static final String WASM_ENTRY = WasmRuntime.ENTRY;
+  static final String JAVASCRIPT_INIT_ENTRY = JavaScriptRuntime.INIT_ENTRY;
+  static final String JAVASCRIPT_SHELL_ENTRY = JavaScriptRuntime.SHELL_ENTRY;
+
+  private final EspressoRuntime espressoRuntime;
   private final JavaScriptRuntime javascriptRuntime = new JavaScriptRuntime();
   private final WasmRuntime wasmRuntime = new WasmRuntime();
+  private Engine pythonEngine;
 
-  synchronized Engine javaEngine() {
-    if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
-    if (engine == null) engine = newEngine();
-    return engine;
+  private final ConcurrentHashMap<Long, Execution> executions = new ConcurrentHashMap<>();
+  private boolean closed;
+  private final java.util.function.Consumer<Execution> onStarted;
+
+  public RuntimeProvider(Path bootstrapClasspath) {
+    this(bootstrapClasspath, execution -> {});
+  }
+
+  RuntimeProvider(Path bootstrapClasspath, java.util.function.Consumer<Execution> onStarted) {
+    this.onStarted = Objects.requireNonNull(onStarted);
+    this.espressoRuntime = new EspressoRuntime(Objects.requireNonNull(bootstrapClasspath));
   }
 
   synchronized String engineVersion() {
-    if (engine != null) return engine.getVersion();
+    Engine javaEngine = espressoRuntime.engineIfInitialized();
+    if (javaEngine != null) return javaEngine.getVersion();
     Engine jsEngine = javascriptRuntime.engineIfInitialized();
     if (jsEngine != null) return jsEngine.getVersion() + " (lazy)";
     Engine wasmEngine = wasmRuntime.engineIfInitialized();
@@ -59,96 +74,16 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
     }
   }
 
-  private static Engine newEngine() {
-    var factories =
-        com.oracle.truffle.espresso.substitutions.SubstitutionCollector.getInstances(
-            com.oracle.truffle.espresso.substitutions.JavaSubstitution.Factory.class);
-    if (!factories.containsAll(
-        List.of(
-            org.espressh.runtime.substitutions.EnvSubstitution.NAMED,
-            org.espressh.runtime.substitutions.EnvSubstitution.ALL,
-            org.espressh.runtime.substitutions.ProcessHandleSubstitution.CURRENT,
-            org.espressh.runtime.substitutions.ProcessHandleSubstitution.OF,
-            org.espressh.runtime.substitutions.ProcessHandleSubstitution.ALL,
-            org.espressh.runtime.substitutions.HostProcessSubstitution.START,
-            org.espressh.runtime.substitutions.ChannelInputSubstitution.READ_ALL_BYTES,
-            org.espressh.runtime.substitutions.FileSystemSubstitution.EXCLUSIVE_CREATE,
-            org.espressh.runtime.substitutions.NioAccessSubstitution.CHECK_ACCESS,
-            org.espressh.runtime.substitutions.CanonicalizeSubstitution.CANONICALIZE,
-            org.espressh.runtime.substitutions.ManagementSubstitution.MEMORY_USAGE,
-            org.espressh.runtime.substitutions.ManagementSubstitution.GC_COLLECTION_TIME,
-            org.espressh.runtime.substitutions.ManagementSubstitution.GC_COLLECTION_COUNT,
-            org.espressh.runtime.substitutions.UnixIdentitySubstitution.UNIX_INFO,
-            org.espressh.runtime.substitutions.RuntimeMemorySubstitution.TOTAL_MEMORY,
-            org.espressh.runtime.substitutions.RuntimeMemorySubstitution.FREE_MEMORY,
-            org.espressh.runtime.substitutions.RuntimeMemorySubstitution.GC,
-            org.espressh.runtime.substitutions.SerializationSubstitution.INIT_NATIVE,
-            org.espressh.runtime.substitutions.SerializationSubstitution.HAS_STATIC_INITIALIZER,
-            org.espressh.runtime.substitutions.FileLengthSubstitution.GET_LENGTH,
-            org.espressh.runtime.substitutions.GuestBufferTransferSubstitution.MAX_DIRECT_TRANSFER_SIZE,
-            org.espressh.runtime.substitutions.GuestBufferTransferSubstitution.TRANSFER_TO,
-            org.espressh.runtime.substitutions.GuestBufferTransferSubstitution.TRANSFER_FROM,
-            org.espressh.runtime.substitutions.GuestBufferTransferSubstitution.PWRITE,
-            org.espressh.runtime.substitutions.FileRenameSubstitution.RENAME,
-            org.espressh.runtime.substitutions.FileInputSkipSubstitution.SKIP,
-            org.espressh.runtime.substitutions.ConsoleTtySubstitution.TTY_STATUS,
-            org.espressh.runtime.substitutions.awt.AwtFactorySubstitution.ENVIRONMENT,
-            org.espressh.runtime.substitutions.awt.AwtFactorySubstitution.TOOLKIT,
-            org.espressh.runtime.substitutions.awt.AwtFontSubstitution.COMPONENT,
-            org.espressh.runtime.substitutions.awt.AwtSwingFontSubstitution.FACTORY,
-            org.espressh.runtime.substitutions.awt.AwtFontSubstitution.GRAPHICS,
-            org.espressh.runtime.substitutions.awt.AwtFontSubstitution.GRAPHICS_DEFAULT,
-            org.espressh.runtime.substitutions.awt.AwtFocusSubstitution.FACTORY,
-            org.espressh.runtime.substitutions.awt.AwtImageGraphicsSubstitution.FACTORY,
-            org.espressh.runtime.substitutions.awt.AwtComponentFactorySubstitution.FACTORY,
-            org.espressh.runtime.substitutions.awt.AwtInputContextSubstitution.FACTORY,
-            org.espressh.runtime.substitutions.awt.UnsupportedFontSubstitution.FACTORY)))
-      throw new IllegalStateException(
-          "Missing pinned Espresso substitutions: espressh-runtime must precede Espresso dependency"
-              + " JARs on the Host classpath");
-    if (!factories.containsAll(java.util.Arrays.asList(org.espressh.runtime.substitutions.awt.AwtTextSubstitution.FACTORIES)))
-      throw new IllegalStateException("Missing Guest AWT text substitutions");
-    var builder = Engine.newBuilder("java").option("engine.WarnInterpreterOnly", "false");
-    if (System.getProperty("polyglot.log.file") == null) {
-      // Runtime diagnostics belong to the Host, not a Guest's terminal stderr.
-      // Engine close must not close the borrowed Host stream.
-      builder.logHandler(new java.io.FilterOutputStream(System.err) {
-        @Override public void write(byte[] bytes, int offset, int length) throws java.io.IOException {
-          out.write(bytes, offset, length);
-        }
-        @Override public void close() throws java.io.IOException { flush(); }
-      });
-    }
-    return builder.build();
-  }
-
-  private final ConcurrentHashMap<Long, Execution> executions = new ConcurrentHashMap<>();
-  private boolean closed;
-
-  private final GuestClasspath guestClasspath;
-  private final java.util.function.Consumer<Execution> onStarted;
-
-  public EspressoRuntimeProvider(Path bootstrapClasspath) {
-    this(bootstrapClasspath, execution -> {});
-  }
-
-  EspressoRuntimeProvider(
-      Path bootstrapClasspath, java.util.function.Consumer<Execution> onStarted) {
-    this.onStarted = Objects.requireNonNull(onStarted);
-    this.guestClasspath = GuestClasspath.open(Objects.requireNonNull(bootstrapClasspath));
-  }
-
   List<Path> distributionClasspath(List<Path> application) {
-    return guestClasspath.distributionSnapshot(application);
+    return espressoRuntime.distributionClasspath(application);
   }
 
   boolean sameDistribution(List<Path> parent, List<Path> child) {
-    return distributionClasspath(parent).equals(guestClasspath.applicationSnapshot(child));
+    return espressoRuntime.sameDistribution(parent, child);
   }
 
   boolean sameBootClasspath(List<Path> parent, List<Path> child) {
-    return guestClasspath.applicationSnapshot(parent).equals(guestClasspath.applicationSnapshot(child))
-        || sameDistribution(parent, child);
+    return espressoRuntime.sameBootClasspath(parent, child);
   }
 
   public String lifetimeMode() {
@@ -167,12 +102,6 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
     return start(process, profile, io, sys, true, null);
   }
 
-  static final String PYTHON_ENTRY = ":python";
-  static final String JAVASCRIPT_ENTRY = ":js";
-  static final String WASM_ENTRY = WasmRuntime.ENTRY;
-  static final String JAVASCRIPT_INIT_ENTRY = JavaScriptRuntime.INIT_ENTRY;
-  static final String JAVASCRIPT_SHELL_ENTRY = JavaScriptRuntime.SHELL_ENTRY;
-
   sealed interface ScriptLaunch permits PythonLaunch, RuntimeLaunch {
     java.util.function.LongConsumer attachForeground();
   }
@@ -184,8 +113,8 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
     }
   }
 
-  synchronized RuntimeLaunch prepareJavaScript(LaunchRequest request,
-      java.util.function.LongConsumer attachForeground) {
+  synchronized RuntimeLaunch prepareJavaScript(
+      LaunchRequest request, java.util.function.LongConsumer attachForeground) {
     if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
     var invocation = JavaScriptRuntime.parse(request);
     return new RuntimeLaunch(javascriptRuntime.prepare(invocation, attachForeground));
@@ -205,28 +134,33 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
     return new RuntimeLaunch(javascriptRuntime.prepare(invocation, attachForeground));
   }
 
-  synchronized RuntimeLaunch prepareWasm(LaunchRequest request,
-      java.util.function.LongConsumer attachForeground) {
+  synchronized RuntimeLaunch prepareWasm(
+      LaunchRequest request, java.util.function.LongConsumer attachForeground) {
     if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
     var invocation = WasmRuntime.parse(request);
     return new RuntimeLaunch(wasmRuntime.prepare(invocation, attachForeground));
   }
 
-  record PythonLaunch(Engine engine, PythonRuntime.Invocation invocation,
-                      java.util.function.LongConsumer attachForeground,
-                      java.util.function.LongConsumer interruptInput,
-                      java.util.function.LongConsumer clearInterrupt) implements ScriptLaunch {}
+  record PythonLaunch(
+      Engine engine,
+      PythonRuntime.Invocation invocation,
+      java.util.function.LongConsumer attachForeground,
+      java.util.function.LongConsumer interruptInput,
+      java.util.function.LongConsumer clearInterrupt)
+      implements ScriptLaunch {}
 
-  synchronized PythonLaunch preparePython(LaunchRequest request,
-                                          java.util.function.LongConsumer attachForeground,
-                                          java.util.function.LongConsumer interruptInput,
-                                          java.util.function.LongConsumer clearInterrupt) {
+  synchronized PythonLaunch preparePython(
+      LaunchRequest request,
+      java.util.function.LongConsumer attachForeground,
+      java.util.function.LongConsumer interruptInput,
+      java.util.function.LongConsumer clearInterrupt) {
     if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
     if (!"Linux".equals(System.getProperty("os.name"))
         || !"amd64".equals(System.getProperty("os.arch"))
         || !"GraalVM Community".equals(System.getProperty("java.vendor"))
         || !"25.0.5.0.3".equals(System.getProperty("java.version")))
-      throw new KernelException(ErrorCode.COMMAND_NOT_AVAILABLE,
+      throw new KernelException(
+          ErrorCode.COMMAND_NOT_AVAILABLE,
           "Python requires Linux x86_64 and GraalVM Community JDK 25.0.5.0.3");
     var invocation = PythonRuntime.parse(request);
     if (pythonEngine == null) {
@@ -235,16 +169,20 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
       } catch (KernelException unavailable) {
         throw unavailable;
       } catch (RuntimeException | LinkageError unavailable) {
-        throw new KernelException(ErrorCode.START_FAILED, "Cannot load the Python runtime",
-            unavailable);
+        throw new KernelException(
+            ErrorCode.START_FAILED, "Cannot load the Python runtime", unavailable);
       }
     }
-    return new PythonLaunch(pythonEngine, invocation, attachForeground, interruptInput,
-        clearInterrupt);
+    return new PythonLaunch(
+        pythonEngine, invocation, attachForeground, interruptInput, clearInterrupt);
   }
 
   synchronized Execution start(
-      ProcessRecord process, RuntimeProfile profile, ProcessIo io, Object sys, ScriptLaunch script) {
+      ProcessRecord process,
+      RuntimeProfile profile,
+      ProcessIo io,
+      Object sys,
+      ScriptLaunch script) {
     return start(process, profile, io, sys, false, script);
   }
 
@@ -379,8 +317,11 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
     }
 
     synchronized CompletableFuture<Integer> invokeApplet(
-        List<String> arguments, Path cwd, Map<String, String> env,
-        Runnable beforeEntry, Runnable afterEntry) {
+        List<String> arguments,
+        Path cwd,
+        Map<String, String> env,
+        Runnable beforeEntry,
+        Runnable afterEntry) {
       if (!appletWorker) throw new KernelException(ErrorCode.INVALID_STATE, "Not an applet worker");
       if (!accepting || stop || process.state().terminal())
         throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Applet worker is stopped");
@@ -393,7 +334,8 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
               snapshot,
               cwd.toAbsolutePath().normalize().toString(),
               Map.copyOf(env),
-              Objects.requireNonNull(beforeEntry), Objects.requireNonNull(afterEntry),
+              Objects.requireNonNull(beforeEntry),
+              Objects.requireNonNull(afterEntry),
               new CompletableFuture<>());
       appletGeneration = command.generation();
       commands.add(command);
@@ -417,7 +359,8 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
       if (command == null) return () -> {};
       return () -> {
         synchronized (command) {
-          if (activeCommand != command || command.result().isDone()
+          if (activeCommand != command
+              || command.result().isDone()
               || process.state() != ProcessState.RUNNING) return;
           if (dispatcher.invokeMember("interruptApplet", command.generation()).asBoolean()) {
             unblockInput.run();
@@ -478,7 +421,8 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
               && !command
                   .cwd()
                   .equals(process.request().cwd().toAbsolutePath().normalize().toString())) {
-            throw new KernelException(ErrorCode.COMMAND_NOT_AVAILABLE,
+            throw new KernelException(
+                ErrorCode.COMMAND_NOT_AVAILABLE,
                 "COMMAND_NOT_AVAILABLE: dispatcher does not support per-command CWD");
           }
           var arguments = new ArrayList<>(command.arguments());
@@ -497,15 +441,17 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
           code = dispatcher.invokeMember(cwdEntry ? "runAppletAt" : "runApplet", array).asInt();
         } catch (PolyglotException failure) {
           commandFailure = failure;
-          fatal = failure.isExit()
-              || failure.isCancelled()
-              || failure.isInternalError()
-              || failure.isHostException();
+          fatal =
+              failure.isExit()
+                  || failure.isCancelled()
+                  || failure.isInternalError()
+                  || failure.isHostException();
         } catch (RuntimeException | Error failure) {
           // Espresso may unwind exit/cancel using an internal Error rather than PolyglotException.
           commandFailure = failure;
-          fatal = !(failure instanceof KernelException k
-              && k.code() == ErrorCode.COMMAND_NOT_AVAILABLE);
+          fatal =
+              !(failure instanceof KernelException k
+                  && k.code() == ErrorCode.COMMAND_NOT_AVAILABLE);
         } finally {
           synchronized (command) {
             try {
@@ -545,9 +491,7 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
       return cleanup.copy();
     }
 
-    /**
-     * Runs on a Host control worker, never a UI event thread. May block in runtime cancellation.
-     */
+    /** Runs on a Host control worker, never a UI event thread. May block in runtime cancellation. */
     public void stop() {
       stopWithIoUnblock(() -> {});
     }
@@ -621,16 +565,26 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
 
     private void traceWorker(String event, boolean includeCaller) {
       if (!TRACE_WORKERS || !appletWorker) return;
-      System.err.println("WORKER_TRACE: " + event + " owner=" + process.parentPid()
-          + " worker=" + process.pid() + " vt=" + terminalId()
-          + " state=" + process.state() + " thread=" + Thread.currentThread().getName());
+      System.err.println(
+          "WORKER_TRACE: "
+              + event
+              + " owner="
+              + process.parentPid()
+              + " worker="
+              + process.pid()
+              + " vt="
+              + terminalId()
+              + " state="
+              + process.state()
+              + " thread="
+              + Thread.currentThread().getName());
       if (includeCaller) new Exception("Worker stop request origin").printStackTrace(System.err);
     }
 
     private void run() {
       ProcessOutcome result = null;
       Context created = null;
-      boolean initializingJava = false;
+      boolean[] initializingJava = {false};
       boolean entryStarted = false;
       org.espressh.runtime.substitutions.EnvSubstitution.begin(environment);
       try {
@@ -645,8 +599,10 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
           io = io.redirectOutputs(request);
           if (sys instanceof JvkProcessApi api) api.bindProcessIo(io, environment::snapshot);
         } catch (java.io.IOException | SecurityException failure) {
-          throw new KernelException(ErrorCode.START_FAILED,
-              "Cannot open redirected output: " + failure.getMessage(), failure);
+          throw new KernelException(
+              ErrorCode.START_FAILED,
+              "Cannot open redirected output: " + failure.getMessage(),
+              failure);
         }
         if (script instanceof RuntimeLaunch runtimeLaunch) {
           timing.begin(CONTEXT_BUILD);
@@ -671,9 +627,14 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
             if (stop) throw new StoppedBeforeEntry();
           }
           timing.begin(HOST_BINDINGS);
-          var session = new PythonRuntime.Session(created, python.invocation(), io, sys,
-              () -> python.interruptInput().accept(process.pid()),
-              () -> python.clearInterrupt().accept(process.pid()));
+          var session =
+              new PythonRuntime.Session(
+                  created,
+                  python.invocation(),
+                  io,
+                  sys,
+                  () -> python.interruptInput().accept(process.pid()),
+                  () -> python.clearInterrupt().accept(process.pid()));
           boolean pending;
           synchronized (this) {
             if (stop) throw new StoppedBeforeEntry();
@@ -689,89 +650,24 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
           return;
         }
         timing.begin(ENTRY_RESOLVE);
-        Entry entry = resolve(request);
-        timing.begin(CONTEXT_CONFIG);
-        var builder =
-            Context.newBuilder("java")
-                .engine(javaEngine())
-                .allowExperimentalOptions(true)
-                .allowIO(IOAccess.ALL)
-                .allowCreateThread(true)
-                .allowNativeAccess(false)
-                .allowCreateProcess(false)
-                .allowHostAccess(HostAccess.EXPLICIT)
-                .useSystemExit(false)
-                .allowHostClassLookup(name -> false)
-                .allowValueSharing(false)
-                .allowPolyglotAccess(PolyglotAccess.ALL)
-                .allowEnvironmentAccess(EnvironmentAccess.NONE)
-                .environment(request.environment())
-                .currentWorkingDirectory(request.cwd())
-                .in(io.in())
-                .out(io.out())
-                .err(io.err())
-                .option("java.JavaHome", profile.javaHome().toString())
-                .option("java.Classpath", guestClasspath.project(entry.classpath(),
-                    sys instanceof JvkProcessApi api && api.distributionRole()).stream()
-                    .map(Path::toString).collect(java.util.stream.Collectors.joining(File.pathSeparator)))
-                // Parsing hint only; Host same-file checks remain the shell authority.
-                .option("java.Properties.espressh.distribution", guestClasspath.distribution().toString())
-                .option("java.Properties.user.dir", request.cwd().toString())
-                // Display ownership belongs to the Host graphics backend, not Guest DISPLAY.
-                .option(
-                    "java.Properties.java.awt.headless",
-                    Boolean.toString(java.awt.GraphicsEnvironment.isHeadless()))
-                .option("java.Properties.espressh.input.trace",
-                    Boolean.toString(Boolean.getBoolean("espressh.input.trace")))
-                .option("java.Properties.espressh.runtime", request.runtimeId())
-                .option("java.Polyglot", "true")
-                .option("java.ExitHost", "false");
-        // Manifest requests belong only to this JAR entry, never the Engine or inherited profile.
-        // Espresso's list option uses the platform path separator rather than commas.
-        if (!entry.addOpens().isEmpty())
-          builder.option("java.AddOpens", String.join(File.pathSeparator, entry.addOpens()));
-        timing.begin(CONTEXT_BUILD);
-        created = builder.build();
+        EspressoRuntime.Entry entry = espressoRuntime.resolve(request);
+        created = espressoRuntime.buildContext(request, entry, profile, io, sys, timing);
         synchronized (this) {
           context = created;
           if (stop) throw new StoppedBeforeEntry();
         }
-        timing.begin(HOST_BINDINGS);
-        created.getPolyglotBindings().putMember("sys", sys);
-        created.getPolyglotBindings().putMember("jvk_graphics", graphics);
-        created.getPolyglotBindings().putMember("process_stdout", new IoEndpoint(io.out()));
-        created.getPolyglotBindings().putMember("process_stderr", new IoEndpoint(io.err()));
-        timing.begin(JAVA_INITIALIZE);
-        initializingJava = true;
-        created.initialize("java");
-        initializingJava = false;
-        // Associate this Context before applet class initialization; owned threads use the same
-        // state.
-        timing.begin(ENV_LINK);
-        created.getBindings("java").getMember("java.lang.System").invokeMember("getenv");
-        timing.begin(BOOTSTRAP_LOOKUP);
-        Value bootstrap =
-            created.getBindings("java").getMember("org.espressh.bootstrap.IoBootstrap");
-        if (bootstrap == null || !bootstrap.canInvokeMember("install"))
-          throw new KernelException(ErrorCode.START_FAILED, "Missing trusted IO bootstrap");
-        timing.begin(BOOTSTRAP_INSTALL);
-        bootstrap.invokeMember("install");
-        timing.begin(APP_LOOKUP);
-        Value guestClass = created.getBindings("java").getMember(entry.mainClass());
-        if (guestClass == null || !guestClass.canInvokeMember(appletWorker ? "runApplet" : "main"))
-          throw new KernelException(
-              ErrorCode.ENTRY_NOT_FOUND, "Missing main: " + entry.mainClass());
-        timing.begin(ARGV_SETUP);
-        Value guestArray =
-            created
-                .getBindings("java")
-                .getMember("[Ljava.lang.String;")
-                .newInstance(entry.arguments().size());
-        for (int i = 0; i < entry.arguments().size(); i++)
-          guestArray.setArrayElement(i, entry.arguments().get(i));
-        if (appletWorker && guestClass.canInvokeMember("beginApplet")
-            && guestClass.canInvokeMember("interruptApplet") && guestClass.canInvokeMember("endApplet")) {
-          cooperativeDispatcher = guestClass;
+        EspressoRuntime.PreparedEntry prepared =
+            espressoRuntime.initializeAndResolveEntry(
+                created,
+                entry,
+                sys,
+                graphics,
+                io,
+                appletWorker,
+                timing,
+                flag -> initializingJava[0] = flag);
+        if (prepared.cooperativeDispatcher() != null) {
+          cooperativeDispatcher = prepared.cooperativeDispatcher();
         }
         timing.begin(ENTRY_READY);
         synchronized (this) {
@@ -781,8 +677,8 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
           ready.complete(null);
         }
         timing.begin(MAIN);
-        if (appletWorker) runApplets(created, guestClass);
-        else guestClass.invokeMember("main", guestArray);
+        if (appletWorker) runApplets(created, prepared.guestClass());
+        else prepared.guestClass().invokeMember("main", prepared.guestArray());
         result = ProcessOutcome.exited(0);
       } catch (StoppedBeforeEntry e) {
         result = ProcessOutcome.cancelled(false);
@@ -805,8 +701,12 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
         timing.begin(ENTRY_END);
         // Both a returned main and a failed Java boot can leave Guest threads running.
         // Cancellation for cleanup alone preserves the original process outcome.
-        boolean cancelOnClose = script != null || diagnosticCause == null
-            || (initializingJava && result != null && result.state() == ProcessState.FAILED);
+        boolean cancelOnClose =
+            script != null
+                || diagnosticCause == null
+                || (initializingJava[0]
+                    && result != null
+                    && result.state() == ProcessState.FAILED);
         traceWorker("ENTRY_ENDED", false);
         org.espressh.runtime.substitutions.EnvSubstitution.end();
         rejectCommands(new KernelException(ErrorCode.RESOURCE_CLOSED, "Execution ended"));
@@ -824,8 +724,9 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
               if (sys instanceof JvkProcessApi api) api.close();
             } finally {
               timing.begin(IO_CLOSE);
-              try { io.close(); }
-              catch (Throwable ioFailure) {
+              try {
+                io.close();
+              } catch (Throwable ioFailure) {
                 diagnosticCause = ioFailure;
                 result = ProcessOutcome.failed(ErrorCode.START_FAILED, "IO cleanup failed");
               }
@@ -860,8 +761,11 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
           System.err.println("CONTEXT_CLEANUP_FAILED: PID " + process.pid());
           terminationFailure.printStackTrace(System.err);
           process.requestStop();
-          try { timing.emit(process, appletWorker, false); }
-          finally { cleanup.completeExceptionally(terminationFailure); }
+          try {
+            timing.emit(process, appletWorker, false);
+          } finally {
+            cleanup.completeExceptionally(terminationFailure);
+          }
         } else {
           synchronized (this) {
             context = null;
@@ -874,68 +778,24 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
           // Report ordinary application failures only after final cleanup mapping.
           // Worker failures already have their owner-aware coordinator diagnostic.
           Throwable original = diagnosticCause;
-          if (confirmed && !appletWorker && result.state() == ProcessState.FAILED
+          if (confirmed
+              && !appletWorker
+              && result.state() == ProcessState.FAILED
               && original != null) {
             System.err.println("MANAGED_EXECUTION_FAILED: PID " + process.pid());
             original.printStackTrace(System.err);
           }
-          traceWorker("CLEANUP_CONFIRMED exit=" + result.exitCode() + " error=" + result.error(), false);
+          traceWorker(
+              "CLEANUP_CONFIRMED exit=" + result.exitCode() + " error=" + result.error(), false);
           executions.remove(process.pid(), this);
-          try { timing.emit(process, appletWorker, true); }
-          finally { cleanup.complete(null); }
+          try {
+            timing.emit(process, appletWorker, true);
+          } finally {
+            cleanup.complete(null);
+          }
         }
       }
     }
-  }
-
-  private record Entry(String mainClass, List<String> arguments, List<Path> classpath,
-                       List<String> addOpens) {}
-
-  private Entry resolve(LaunchRequest request) {
-    List<String> words = new ArrayList<>(request.argv());
-    List<Path> cp = request.classpath();
-    List<String> addOpens = List.of();
-    String main;
-    if (words.get(0).equals("-version")) {
-      if (words.size() != 1)
-        throw new KernelException(ErrorCode.CONFIG_ERROR,
-            "-version does not accept an application or arguments");
-      return new Entry("org.espressh.bootstrap.JavaVersionMain", List.of(), List.of(), List.of());
-    } else if (java.util.Set.of("javac", "javap", "jar", "javadoc").contains(words.get(0))) {
-      main = "org.espressh.bootstrap.JdkToolMain";
-      // Guest bootstrap is prepended separately to every Context classpath.
-      return new Entry(
-          main,
-          List.copyOf(words),
-          cp, List.of());
-    } else if (words.get(0).equals("-jar")) {
-      if (words.size() < 2) throw new KernelException(ErrorCode.ENTRY_NOT_FOUND, "Missing JAR");
-      words.remove(0);
-      Path jar = request.cwd().resolve(words.remove(0));
-      JarEntryPlan plan = PackagedShell.isDistributionJar(jar, guestClasspath.distribution())
-          ? PackagedShell.distributionPlan(jar)
-          : JarEntryPlan.read(jar);
-      main = plan.mainClass();
-      cp = plan.classpath();
-      addOpens = plan.addOpens();
-    } else {
-      main = words.remove(0);
-      int colon = main.indexOf(':');
-      if (colon > 0) {
-        words.add(0, main.substring(colon + 1));
-        main = main.substring(0, colon);
-      }
-      if (main.startsWith("-")
-          || !main.matches("[\\p{javaJavaIdentifierStart}][\\p{javaJavaIdentifierPart}.]*"))
-        throw new KernelException(
-            ErrorCode.COMMAND_NOT_AVAILABLE, "Unsupported managed Java entry");
-    }
-    if (cp.isEmpty())
-      throw new KernelException(ErrorCode.ENTRY_NOT_FOUND, "Empty managed classpath");
-    return new Entry(
-        main,
-        List.copyOf(words),
-        cp, addOpens);
   }
 
   private static final class StoppedBeforeEntry extends RuntimeException {
@@ -962,8 +822,7 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
         if (pythonEngine != null) pythonEngine.close();
       }
     } finally {
-      try { if (engine != null) engine.close(); }
-      finally { guestClasspath.close(); }
+      espressoRuntime.close();
     }
   }
 }

@@ -34,7 +34,7 @@ final class ManagedProcessEndpoint implements ProxyObject {
     private final CompletableFuture<Object> completion;
 
     ManagedProcessEndpoint(JvkProcessApi owner, ProcessRecord process,
-                           EspressoRuntimeProvider.Execution execution, Pipes pipes) {
+                           RuntimeProvider.Execution execution, Pipes pipes) {
         this.owner = owner; this.process = process; this.pipes = pipes;
         childCleanup = execution.cleanupCompletion();
         completion = CompletableFuture.anyOf(childCleanup, owner.ownerClosedFuture());
