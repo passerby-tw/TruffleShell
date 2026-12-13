@@ -12,7 +12,7 @@ Espressh uses GraalVM Espresso to run Java applications and provides an interact
 
 **Run existing Java applications without changing their source, recompiling them, or adding a JVK API dependency.** Compatibility depends on the selected guest JDK and the Java APIs supported by Espresso.
 
-Espressh supports optional Leyden AOT caching for Host startup. Guest standard output and error use direct Espresso interop for flush, with stream bytes carried by EspressoLibs. Optional language runtimes such as GraalPy can be added at build time without changing the base `espressh.jar`.
+Espressh supports optional Leyden AOT caching for Host startup. Guest standard output and error use direct Espresso interop for flush, with stream bytes carried by EspressoLibs. The optional GraalJS and GraalPy runtimes run JavaScript and Python as managed JVPs in the same Host JVM.
 
 ## How it works
 
@@ -105,9 +105,9 @@ java --add-modules=jdk.internal.vm.ci -Xmx3g \
 
 Check the startup log for `Using AOT-linked classes: true`. Keep `--add-modules=jdk.internal.vm.ci` in both commands for the GraalVM build listed above. Use the same Host JDK build, JAR, and JVM settings for both runs. Train again after rebuilding the JAR or upgrading the Host JDK. Each new Java Guest still initializes its own Espresso Context.
 
-For the optional Python distribution, use `dist/target/espressh/espressh.jar`
-in both commands, keep its sibling `lib/` contents the same for training and
-startup, and choose a separate cache path, such as `dist/target/espressh-python.aot`.
+For an optional runtime distribution, use `dist/target/espressh/espressh.jar`
+in both commands. Keep the same sibling `lib/` contents and boot arguments
+for training and startup, and use a separate cache for each configuration.
 
 ## Optional Python runtime
 
@@ -162,15 +162,30 @@ this release's Python scope. The default `mvn package` and
 
 ## Optional JavaScript runtime
 
-Build the GraalJS distribution and launch the shell:
+On the verified JDK 25 setup above, build the GraalJS distribution:
 
 ```sh
 mvn -Pjs clean package
-java -jar dist/target/espressh/espressh.jar
 ```
 
-Use `-Pall` to include JavaScript and Python. Keep the distribution JAR and
-its sibling `lib/` directory together. From `esh`:
+Use `-Pall` to include both GraalJS and GraalPy. Keep `espressh.jar` and its
+sibling `lib/` directory together when moving the distribution.
+
+### Start the shell
+
+Start with `js:init` to run the bundled JavaScript init and shell:
+
+```sh
+java -jar dist/target/espressh/espressh.jar js:init
+```
+
+The JavaScript shell reaches the `esh>` prompt before initializing Espresso.
+JVK starts Espresso on demand when you run a Java command. To use the JBox
+shell, run the same `java -jar` command without `js:init`.
+
+### Run JavaScript commands
+
+Either shell can run JavaScript directly:
 
 ```text
 esh> js -e 'print("hello")' > hello.txt
@@ -183,9 +198,6 @@ JavaScript runs without Host class access, native access, subprocess creation,
 or guest filesystem access. The shell resolves the entry file from its working
 directory and can redirect standard output and error. Interactive REPL and
 background execution are outside this release's JavaScript scope.
-
-Train a separate Leyden cache with this distribution and the same `lib/`
-contents used at startup.
 
 ## Docker
 
@@ -357,6 +369,6 @@ Enter `Y` or press Enter to coordinate shutdown of all JVPs and exit Espressh. E
 | [guest-bootstrap](guest-bootstrap/) | Guest API provider, IO, and AWT adapters |
 | [jbox](jbox/) | `init`, `esh`, and command utilities |
 | [runtime](runtime/) | Host entry point, Espresso/GraalPy integration, and `espressh.jar` packaging |
-| [dist](dist/) | Optional distribution assembly (`-Ppython`, `-Pall`) pairing `espressh.jar` with `lib/` |
+| [dist](dist/) | Optional distributions (`-Pjs`, `-Ppython`, `-Pall`) pairing `espressh.jar` with `lib/` |
 
 Only applications that explicitly use JVK features, such as requesting a VTS virtual terminal, need `jvk-api`. Ordinary Java applications have no such dependency. Use Maven `provided` scope when depending on the API. Espressh supplies the API and provider at runtime; applications should not bundle JVK or Espresso implementations.
