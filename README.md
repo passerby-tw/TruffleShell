@@ -135,6 +135,20 @@ tsh> wasm module.wasm first second
 
 Maven downloads and checks the upstream archive's SHA-256 during packaging and caches it in the local Maven repository. Pass `-Dcoreutils.archive=/absolute/path/to/coreutils-0.13.0-wasm32-wasip1.tar.gz` to use an existing archive.
 
+### Build the Deno shell parser
+
+The repository contains the [Rust parser bridge](parser-wasm/) and its Cargo manifest and lockfile. The `parser-wasm` profile resolves the locked dependencies, compiles `deno_task_shell.wasm` under `runtime/target/`, and embeds it in the executable JAR. Install Cargo and the Rust `wasm32-unknown-unknown` target before using this profile.
+
+```sh
+rustup target add wasm32-unknown-unknown
+mvn -Pwasm,parser-wasm clean package
+java -jar dist/target/truffleshell/truffleshell.jar
+```
+
+Use `-Pall,parser-wasm` to include all optional runtimes. Maven's `-o` flag also puts Cargo in offline mode and requires the Rust dependencies to be cached. On a fresh clone, a build without `parser-wasm` uses the JavaScript fallback. The shell also selects `js-fallback` when GraalWasm is absent.
+
+Run `runtime list` inside `tsh` to check the selected parser. With `deno_task_shell-wasm` version 0.33.3, a simple command accepts one redirection. Use `$VAR` or `"$VAR"` for variable expansion. The parser treats `${VAR}` as literal text.
+
 ## Shell commands
 
 | Command | Purpose |
@@ -154,7 +168,7 @@ Maven downloads and checks the upstream archive's SHA-256 during packaging and c
 Java commands support background execution with `&`. Background processes inherit stdout and stderr. The active shell retains terminal input.
 
 ```text
-tsh> java -jar application.jar > output.txt 2> error.txt &
+tsh> java -jar application.jar > output.txt &
 tsh> jobs
 tsh> wait
 ```

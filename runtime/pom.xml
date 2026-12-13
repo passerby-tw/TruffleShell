@@ -47,6 +47,26 @@
     <plugins>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-clean-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>reset-parser-wasm-resource</id>
+            <phase>initialize</phase>
+            <goals><goal>clean</goal></goals>
+            <configuration>
+              <excludeDefaultDirectories>true</excludeDefaultDirectories>
+              <filesets>
+                <fileset>
+                  <directory>${project.build.outputDirectory}/META-INF/truffleshell/wasm</directory>
+                  <includes><include>deno_task_shell.wasm</include></includes>
+                </fileset>
+              </filesets>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-compiler-plugin</artifactId>
         <configuration>
           <annotationProcessorPaths>
@@ -63,4 +83,54 @@
       </plugin>
     </plugins>
   </build>
+  <profiles>
+    <profile>
+      <id>parser-wasm</id>
+      <properties>
+        <parser.wasm.target>${project.build.directory}/parser-wasm</parser.wasm.target>
+      </properties>
+      <build>
+        <resources>
+          <resource>
+            <directory>src/main/resources</directory>
+            <excludes><exclude>META-INF/truffleshell/wasm/deno_task_shell.wasm</exclude></excludes>
+          </resource>
+          <resource>
+            <directory>${parser.wasm.target}/wasm32-unknown-unknown/release</directory>
+            <targetPath>META-INF/truffleshell/wasm</targetPath>
+            <includes><include>deno_task_shell.wasm</include></includes>
+          </resource>
+        </resources>
+        <plugins>
+          <plugin>
+            <groupId>org.codehaus.mojo</groupId>
+            <artifactId>exec-maven-plugin</artifactId>
+            <version>3.5.0</version>
+            <executions>
+              <execution>
+                <id>build-deno-task-shell-wasm</id>
+                <phase>generate-resources</phase>
+                <goals><goal>exec</goal></goals>
+                <configuration>
+                  <executable>cargo</executable>
+                  <workingDirectory>${project.basedir}/../parser-wasm</workingDirectory>
+                  <arguments>
+                    <argument>build</argument>
+                    <argument>--locked</argument>
+                    <argument>--config</argument>
+                    <argument>net.offline=${session.offline}</argument>
+                    <argument>--release</argument>
+                    <argument>--target</argument>
+                    <argument>wasm32-unknown-unknown</argument>
+                    <argument>--target-dir</argument>
+                    <argument>${parser.wasm.target}</argument>
+                  </arguments>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+  </profiles>
 </project>

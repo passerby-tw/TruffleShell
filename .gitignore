@@ -1,4 +1,5 @@
 target/
+/runtime/src/main/resources/META-INF/truffleshell/wasm/deno_task_shell.wasm
 *.class
 *.jar
 *.log

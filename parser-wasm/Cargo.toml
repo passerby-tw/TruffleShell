@@ -1,0 +1,22 @@
+[package]
+name = "deno_task_shell_wasm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Pure wasm32-unknown-unknown parser bridge exposing upstream deno_task_shell::parser::parse as JSON AST for TruffleShell."
+
+[lib]
+name = "deno_task_shell"
+crate-type = ["cdylib"]
+
+[dependencies]
+deno_task_shell = { version = "0.33.3", default-features = false, features = ["serialization"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,17 +1,222 @@
 /**
  * Pluggable TruffleShell parser module (tsh:parser).
- * Produces a deno_task_shell-shaped SequentialList AST with structured WordPart nodes
- * so variable expansion runs at command evaluation time and Phase 1B can swap in
- * compiled deno_task_shell WASM without altering tsh.js execution.
+ *
+ * Uses the compiled upstream deno_task_shell.wasm parser inside tsh's controlled
+ * js + wasm polyglot Context when GraalWasm is installed, and falls back to the
+ * built-in JS parser when running bare truffleshell.jar without GraalWasm.
+ *
+ * All execution still routes 100% through JVK (sys.spawn / builtins); deno_task_shell
+ * is used strictly as a pure syntax parser producing SequentialList ASTs.
  */
 
-export const parserBackend = "js-fallback";
+import { __get } from "jvk:_bootstrap";
+
+const wasmParser = __get("parser");
+const useWasm = Boolean(wasmParser && wasmParser.available);
+
+export const parserBackend = useWasm
+  ? `deno_task_shell-wasm (${wasmParser.version()})`
+  : "js-fallback";
 
 function configError(message) {
   const err = new Error(`CONFIG_ERROR: ${message}`);
   err.truffleShellError = true;
   return err;
 }
+
+function appendText(parts, text) {
+  if (!text) return;
+  const last = parts.length > 0 ? parts[parts.length - 1] : null;
+  if (last && last.kind === "Text") {
+    last.value += text;
+  } else {
+    parts.push({ kind: "Text", value: text });
+  }
+}
+
+export function expandWord(parts, lookup) {
+  let out = "";
+  for (const part of parts) {
+    if (part.kind === "Variable") {
+      out += lookup(part.name);
+    } else {
+      out += part.value;
+    }
+  }
+  return out;
+}
+
+// --- deno_task_shell.wasm AST adapter ---
+
+function convertWordParts(denoParts, out) {
+  for (const part of denoParts) {
+    if (part.kind === "text") {
+      appendText(out, part.value);
+    } else if (part.kind === "variable") {
+      out.push({ kind: "Variable", name: part.value });
+    } else if (part.kind === "tilde") {
+      out.push({ kind: "Variable", name: "HOME" });
+    } else if (part.kind === "quoted") {
+      convertWordParts(part.value, out);
+    } else if (part.kind === "command") {
+      throw configError("Command substitution $(...) is not supported in Phase 1");
+    } else {
+      throw configError(`Unsupported shell word syntax: ${part.kind}`);
+    }
+  }
+}
+
+function convertWord(denoParts) {
+  const out = [];
+  convertWordParts(denoParts, out);
+  return out;
+}
+
+function convertRedirect(redirect) {
+  if (!redirect) return { stdout: null, stderr: null };
+  const op = redirect.op;
+  if (!op) throw configError("Missing redirection operator");
+  if (op.kind === "input") {
+    throw configError("Input redirection (<) is not supported in Phase 1");
+  }
+  if (op.kind !== "output") {
+    throw configError(`Unsupported redirection operator: ${op.kind}`);
+  }
+  const append = op.value === "append";
+  const ioFile = redirect.ioFile;
+  if (!ioFile) throw configError("Missing redirection target");
+  if (ioFile.kind === "fd") {
+    throw configError(`File descriptor duplication (>&${ioFile.value}) is not supported in Phase 1`);
+  }
+  if (ioFile.kind !== "word") {
+    throw configError(`Unsupported redirection target: ${ioFile.kind}`);
+  }
+  const pathParts = convertWord(ioFile.value);
+  const maybeFd = redirect.maybeFd;
+  if (maybeFd === null || maybeFd === undefined) {
+    return { stdout: { pathParts, append }, stderr: null };
+  }
+  if (maybeFd.kind === "fd" && maybeFd.fd === 1) {
+    return { stdout: { pathParts, append }, stderr: null };
+  }
+  if (maybeFd.kind === "fd" && maybeFd.fd === 2) {
+    return { stdout: null, stderr: { pathParts, append } };
+  }
+  if (maybeFd.kind === "stdoutStderr") {
+    throw configError("Combined stdout/stderr redirection (&>, &>>) is not yet supported in Phase 1");
+  }
+  throw configError("Unsupported redirection file descriptor");
+}
+
+function convertLeafSequence(seq, isAsync, connector) {
+  if (seq.kind === "shellVar") {
+    if (isAsync) {
+      throw configError("Variable assignment cannot run in background");
+    }
+    const assignParts = [{ kind: "Text", value: `${seq.name}=` }];
+    convertWordParts(seq.value, assignParts);
+    return {
+      command: {
+        wordParts: [[{ kind: "Text", value: "set" }], assignParts],
+        stdout: null,
+        stderr: null,
+        redirected: false,
+      },
+      isAsync: false,
+      connector,
+    };
+  }
+  if (seq.kind !== "pipeline") {
+    throw configError(`Unsupported shell sequence node: ${seq.kind}`);
+  }
+  if (seq.negated) {
+    throw configError("Pipeline negation (!) is not supported in Phase 1");
+  }
+  const inner = seq.inner;
+  if (!inner) throw configError("Empty pipeline");
+  if (inner.kind === "pipeSequence") {
+    throw configError("Pipelines (|) are not yet enabled in Phase 1");
+  }
+  if (inner.kind !== "command") {
+    throw configError(`Unsupported pipeline node: ${inner.kind}`);
+  }
+  const cmdInner = inner.inner;
+  if (!cmdInner) throw configError("Empty command");
+  if (cmdInner.kind === "subshell") {
+    throw configError("Subshells (...) are not supported in Phase 1");
+  }
+  if (cmdInner.kind !== "simple") {
+    throw configError(`Unsupported command node: ${cmdInner.kind}`);
+  }
+  if (cmdInner.envVars && cmdInner.envVars.length > 0) {
+    throw configError(
+      "Per-command environment prefixes (KEY=VAL cmd) are not supported in Phase 1; use set/export"
+    );
+  }
+  const wordParts = cmdInner.args.map(convertWord);
+  const { stdout, stderr } = convertRedirect(inner.redirect);
+  return {
+    command: {
+      wordParts,
+      stdout,
+      stderr,
+      redirected: stdout !== null || stderr !== null,
+    },
+    isAsync,
+    connector,
+  };
+}
+
+function flattenBooleanList(seq, entries) {
+  if (seq.kind === "booleanList") {
+    flattenBooleanList(seq.current, entries);
+    const op = seq.op === "and" ? "&&" : "||";
+    entries[entries.length - 1].connector = op;
+    flattenBooleanList(seq.next, entries);
+  } else {
+    entries.push({ seq, connector: null });
+  }
+}
+
+function parseLineWasm(line) {
+  const raw = wasmParser.parseJson(line);
+  const response = JSON.parse(raw);
+  if (response.err !== undefined) {
+    const message = String(response.err).trim();
+    if (message === "Empty command.") {
+      return { items: [] };
+    }
+    throw configError(message);
+  }
+  const list = response.ok;
+  if (!list || !Array.isArray(list.items)) {
+    throw configError("Invalid AST from deno_task_shell parser");
+  }
+  const items = [];
+  for (let i = 0; i < list.items.length; i++) {
+    const item = list.items[i];
+    const hasNext = i + 1 < list.items.length;
+    const isAsync = Boolean(item.isAsync);
+    const seq = item.sequence;
+    if (seq.kind === "booleanList") {
+      if (isAsync) {
+        throw configError("Background boolean lists (&& / || with &) are not supported in Phase 1");
+      }
+      const entries = [];
+      flattenBooleanList(seq, entries);
+      entries[entries.length - 1].connector = hasNext ? ";" : null;
+      for (const entry of entries) {
+        items.push(convertLeafSequence(entry.seq, false, entry.connector));
+      }
+    } else {
+      const connector = isAsync ? "&" : hasNext ? ";" : null;
+      items.push(convertLeafSequence(seq, isAsync, connector));
+    }
+  }
+  return { items };
+}
+
+// --- Built-in JS fallback parser (used when GraalWasm is not installed) ---
 
 function rawVarStart(ch) {
   return /[A-Za-z_]/.test(ch);
@@ -32,17 +237,7 @@ function scanVar(line, dollarIndex) {
   return { name: line.slice(dollarIndex + 1, j), end: j };
 }
 
-function appendText(parts, text) {
-  if (!text) return;
-  const last = parts.length > 0 ? parts[parts.length - 1] : null;
-  if (last && last.kind === "Text") {
-    last.value += text;
-  } else {
-    parts.push({ kind: "Text", value: text });
-  }
-}
-
-function tokenize(line) {
+function tokenizeFallback(line) {
   const tokens = [];
   let parts = [];
   let inToken = false;
@@ -160,24 +355,8 @@ function tokenize(line) {
   return tokens;
 }
 
-export function expandWord(parts, lookup) {
-  let out = "";
-  for (const part of parts) {
-    if (part.kind === "Variable") {
-      out += lookup(part.name);
-    } else {
-      out += part.value;
-    }
-  }
-  return out;
-}
-
-/**
- * Parse a shell line into a deno_task_shell-aligned SequentialList AST:
- *   { items: [ { command: { wordParts, stdout, stderr, redirected }, isAsync, connector } ] }
- */
-export function parseLine(line) {
-  const tokens = tokenize(line);
+function parseLineFallback(line) {
+  const tokens = tokenizeFallback(line);
   const items = [];
   let wordParts = [];
   let stdout = null;
@@ -212,7 +391,7 @@ export function parseLine(line) {
     const tok = tokens[i];
     if (tok.kind === "op") {
       if (tok.op === "|") {
-        throw configError("Pipelines (|) are not yet enabled in Phase 1A");
+        throw configError("Pipelines (|) are not yet enabled in Phase 1");
       }
       if (tok.op === ";" || tok.op === "&&" || tok.op === "||") {
         flush(false, tok.op);
@@ -242,4 +421,12 @@ export function parseLine(line) {
   }
   flush(false, null);
   return { items };
+}
+
+/**
+ * Parse a shell line into a SequentialList AST:
+ *   { items: [ { command: { wordParts, stdout, stderr, redirected }, isAsync, connector } ] }
+ */
+export function parseLine(line) {
+  return useWasm ? parseLineWasm(line) : parseLineFallback(line);
 }

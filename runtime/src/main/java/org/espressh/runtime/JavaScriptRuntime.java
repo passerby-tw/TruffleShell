@@ -31,6 +31,7 @@ import org.graalvm.polyglot.EnvironmentAccess;
 import org.graalvm.polyglot.HostAccess;
 import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.Value;
+import org.graalvm.polyglot.io.ByteSequence;
 import org.graalvm.polyglot.io.IOAccess;
 import org.graalvm.polyglot.proxy.ProxyArray;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
@@ -69,6 +70,8 @@ final class JavaScriptRuntime implements JvpRuntime {
   private static final String JVK_SHELL_MODULE = "META-INF/truffleshell/modules/jvk-shell.mjs";
   private static final String JVK_TBOX_MODULE = "META-INF/truffleshell/modules/jvk-tbox.mjs";
   private static final String TSH_PARSER_MODULE = "META-INF/truffleshell/modules/tsh-parser.mjs";
+  private static final String DENO_PARSER_WASM_RESOURCE =
+      "META-INF/truffleshell/wasm/deno_task_shell.wasm";
 
   private static final Source BIND_BRIDGE_SOURCE =
       Source.newBuilder(
@@ -84,7 +87,7 @@ final class JavaScriptRuntime implements JvpRuntime {
           .internal(true)
           .buildLiteral();
   private static final Source PREIMPORT_SHELL =
-      Source.newBuilder(JS, "import 'jvk:shell';", "jvk-preload-shell.mjs")
+      Source.newBuilder(JS, "import 'jvk:shell'; import 'tsh:parser';", "jvk-preload-shell.mjs")
           .mimeType("application/javascript+module")
           .internal(true)
           .buildLiteral();
@@ -107,6 +110,8 @@ final class JavaScriptRuntime implements JvpRuntime {
   private static final String TBOX_PS_SOURCE = loadResource(TBOX_PS_RESOURCE);
   private static final String TBOX_TOP_SOURCE = loadResource(TBOX_TOP_RESOURCE);
   private static final String TBOX_SHUTDOWN_SOURCE = loadResource(TBOX_SHUTDOWN_RESOURCE);
+  private static final Source DENO_PARSER_WASM_SOURCE =
+      loadOptionalWasmSource(DENO_PARSER_WASM_RESOURCE, "jar:truffleshell/wasm/deno_task_shell.wasm");
 
   private static final Source INIT_SOURCE =
       Source.newBuilder(JS, loadResource(INIT_RESOURCE), "jar:truffleshell/tbox/init.js")
@@ -305,8 +310,12 @@ final class JavaScriptRuntime implements JvpRuntime {
 
     @Override
     public Context create(ProcessRecord process, ProcessIo io, Object sys) {
+      boolean wasmParser =
+          invocation.role() == Role.SHELL
+              && DENO_PARSER_WASM_SOURCE != null
+              && sharedEngine.getLanguages().containsKey(WasmRuntime.WASM);
       var builder =
-          Context.newBuilder(JS)
+          (wasmParser ? Context.newBuilder(JS, WasmRuntime.WASM) : Context.newBuilder(JS))
               .engine(sharedEngine)
               .allowHostAccess(HostAccess.NONE)
               .allowHostClassLookup(name -> false)
@@ -379,7 +388,9 @@ final class JavaScriptRuntime implements JvpRuntime {
               context,
               moduleFs,
               PREIMPORT_SHELL,
-              Map.of("default", shellBridge(process.request(), io, api)));
+              Map.of(
+                  "default", shellBridge(process.request(), io, api),
+                  "parser", wasmParserBridge(context)));
           context.eval(SHELL_SOURCE);
           yield 0;
         }
@@ -641,6 +652,81 @@ final class JavaScriptRuntime implements JvpRuntime {
       return null;
     } catch (IOException unreadable) {
       return null;
+    }
+  }
+
+  private static ProxyObject wasmParserBridge(Context context) {
+    if (DENO_PARSER_WASM_SOURCE == null
+        || !context.getEngine().getLanguages().containsKey(WasmRuntime.WASM)) {
+      return ProxyObject.fromMap(Map.of("available", false));
+    }
+    Value module = context.eval(DENO_PARSER_WASM_SOURCE);
+    Value instance = module.newInstance();
+    Value exports = instance.getMember("exports");
+    Value memory = exports.getMember("memory");
+    Value alloc = exports.getMember("alloc");
+    Value dealloc = exports.getMember("dealloc");
+    Value parseFn = exports.getMember("parse");
+    Value versionFn = exports.getMember("version");
+    String version = readWasmPackedString(memory, dealloc, versionFn.execute().asLong());
+    Map<String, Object> members = new LinkedHashMap<>();
+    members.put("available", true);
+    members.put("version", (ProxyExecutable) args -> version);
+    members.put(
+        "parseJson",
+        (ProxyExecutable)
+            args -> {
+              if (args.length != 1 || !args[0].isString()) {
+                throw new KernelException(
+                    ErrorCode.CONFIG_ERROR, "parseJson requires a single command string");
+              }
+              byte[] input = args[0].asString().getBytes(StandardCharsets.UTF_8);
+              int ptr = input.length == 0 ? 0 : alloc.execute(input.length).asInt();
+              try {
+                long unsignedPtr = Integer.toUnsignedLong(ptr);
+                for (int i = 0; i < input.length; i++) {
+                  memory.writeBufferByte(unsignedPtr + i, input[i]);
+                }
+                long packed = parseFn.execute(ptr, input.length).asLong();
+                return readWasmPackedString(memory, dealloc, packed);
+              } finally {
+                if (ptr != 0 && input.length > 0) {
+                  dealloc.executeVoid(ptr, input.length);
+                }
+              }
+            });
+    return ProxyObject.fromMap(members);
+  }
+
+  private static String readWasmPackedString(Value memory, Value dealloc, long packed) {
+    if (packed == 0L) return "";
+    int ptr = (int) (packed >>> 32);
+    int len = (int) (packed & 0xFFFFFFFFL);
+    long unsignedPtr = Integer.toUnsignedLong(ptr);
+    try {
+      byte[] out = new byte[len];
+      for (int i = 0; i < len; i++) {
+        out[i] = memory.readBufferByte(unsignedPtr + i);
+      }
+      return new String(out, StandardCharsets.UTF_8);
+    } finally {
+      if (ptr != 0 && len > 0) {
+        dealloc.executeVoid(ptr, len);
+      }
+    }
+  }
+
+  private static Source loadOptionalWasmSource(String resourcePath, String sourceName) {
+    try (InputStream in =
+        JavaScriptRuntime.class.getClassLoader().getResourceAsStream(resourcePath)) {
+      if (in == null) return null;
+      return Source.newBuilder("wasm", ByteSequence.create(in.readAllBytes()), sourceName)
+          .mimeType("application/wasm")
+          .cached(true)
+          .build();
+    } catch (IOException failure) {
+      throw new UncheckedIOException(
+          "Cannot read embedded TruffleShell WASM resource: " + resourcePath, failure);
     }
   }
 
