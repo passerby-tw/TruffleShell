@@ -1,19 +1,30 @@
-let bound = null;
-let consumed = false;
+const slots = new Map();
+let sealed = false;
 
-export function __bind(bridge) {
-  if (bound !== null) {
-    throw new Error("ACCESS_DENIED: Bootstrap bridge already bound");
+export function __bind(nameOrBridge, maybeBridge) {
+  if (sealed) {
+    throw new Error("ACCESS_DENIED: Bootstrap bridge is sealed");
   }
-  bound = bridge;
+  const hasKey = arguments.length >= 2;
+  const key = hasKey ? String(nameOrBridge) : "default";
+  const value = hasKey ? maybeBridge : nameOrBridge;
+  if (slots.has(key)) {
+    throw new Error(`ACCESS_DENIED: Bootstrap slot already bound: ${key}`);
+  }
+  slots.set(key, value);
 }
 
-export function __get() {
-  if (bound === null || consumed) {
-    throw new Error("ACCESS_DENIED: Bootstrap bridge unavailable");
+export function __get(name = "default") {
+  const key = String(name);
+  if (!slots.has(key)) {
+    throw new Error(`ACCESS_DENIED: Bootstrap bridge unavailable: ${key}`);
   }
-  consumed = true;
-  const ref = bound;
-  bound = null;
-  return ref;
+  const value = slots.get(key);
+  slots.delete(key);
+  return value;
+}
+
+export function __seal() {
+  sealed = true;
+  slots.clear();
 }

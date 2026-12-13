@@ -12,6 +12,10 @@
   <packaging>pom</packaging>
   <properties>
     <espressh.distribution>${project.build.directory}/truffleshell</espressh.distribution>
+    <coreutils.version>0.13.0</coreutils.version>
+    <coreutils.release>coreutils-${coreutils.version}-wasm32-wasip1</coreutils.release>
+    <coreutils.sha256>675877faf730decf3c09b4c99c6e2a29c9bc3829806c9c0ce4ac5015bc4f8026</coreutils.sha256>
+    <coreutils.download>${project.build.directory}/${coreutils.release}.tar.gz</coreutils.download>
   </properties>
   <dependencies>
     <dependency>
@@ -21,6 +25,84 @@
       <scope>provided</scope>
     </dependency>
   </dependencies>
+  <build>
+    <pluginManagement>
+      <plugins>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-antrun-plugin</artifactId>
+          <version>3.2.0</version>
+          <configuration>
+            <propertyPrefix>maven.</propertyPrefix>
+          </configuration>
+          <executions>
+            <execution>
+              <id>download-wasi-coreutils</id>
+              <phase>prepare-package</phase>
+              <goals><goal>run</goal></goals>
+              <configuration>
+                <skip>${session.offline}</skip>
+                <target xmlns:unless="ant:unless">
+                  <condition property="coreutils.download.skip">
+                    <or>
+                      <isset property="coreutils.archive"/>
+                      <available file="${maven.settings.localRepository}/truffleshell/coreutils/${coreutils.release}.tar.gz" type="file"/>
+                    </or>
+                  </condition>
+                  <mkdir dir="${project.build.directory}" unless:set="coreutils.download.skip"/>
+                  <get src="https://github.com/uutils/coreutils/releases/download/${coreutils.version}/${coreutils.release}.tar.gz"
+                       dest="${coreutils.download}" maxtime="120" quiet="true"
+                       unless:set="coreutils.download.skip"/>
+                </target>
+              </configuration>
+            </execution>
+            <execution>
+              <id>bundle-wasi-coreutils</id>
+              <phase>package</phase>
+              <goals><goal>run</goal></goals>
+              <configuration>
+                <target xmlns:if="ant:if" xmlns:unless="ant:unless">
+                  <fail message="Coreutils archive not found: ${coreutils.archive}" if:set="coreutils.archive">
+                    <condition>
+                      <not><available file="${coreutils.archive}" type="file"/></not>
+                    </condition>
+                  </fail>
+                  <property name="coreutils.archive"
+                            location="${maven.settings.localRepository}/truffleshell/coreutils/${coreutils.release}.tar.gz"/>
+                  <available file="${coreutils.archive}" type="file" property="coreutils.archive.cached"/>
+                  <fail message="Coreutils archive unavailable. Build online first or set -Dcoreutils.archive to the local release archive."
+                        unless:set="coreutils.archive.cached">
+                    <condition>
+                      <not><available file="${coreutils.download}" type="file"/></not>
+                    </condition>
+                  </fail>
+                  <condition property="coreutils.archive.source" value="${coreutils.archive}"
+                             else="${coreutils.download}">
+                    <isset property="coreutils.archive.cached"/>
+                  </condition>
+                  <checksum file="${coreutils.archive.source}" algorithm="SHA-256" property="coreutils.archive.actual"/>
+                  <fail message="Coreutils archive SHA-256 mismatch: ${coreutils.archive.source}">
+                    <condition>
+                      <not><equals arg1="${coreutils.archive.actual}" arg2="${coreutils.sha256}"/></not>
+                    </condition>
+                  </fail>
+                  <move file="${coreutils.archive.source}" tofile="${coreutils.archive}"
+                        unless:set="coreutils.archive.cached"/>
+                  <untar src="${coreutils.archive}" dest="${espressh.distribution}/share/wasm" compression="gzip">
+                    <patternset>
+                      <include name="${coreutils.release}/coreutils.wasm"/>
+                      <include name="${coreutils.release}/LICENSE"/>
+                    </patternset>
+                    <mapper type="flatten"/>
+                  </untar>
+                </target>
+              </configuration>
+            </execution>
+          </executions>
+        </plugin>
+      </plugins>
+    </pluginManagement>
+  </build>
   <profiles>
     <profile>
       <id>python</id>
@@ -173,6 +255,10 @@
               </execution>
             </executions>
           </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-antrun-plugin</artifactId>
+          </plugin>
         </plugins>
       </build>
     </profile>
@@ -236,6 +322,10 @@
                 </configuration>
               </execution>
             </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-antrun-plugin</artifactId>
           </plugin>
         </plugins>
       </build>

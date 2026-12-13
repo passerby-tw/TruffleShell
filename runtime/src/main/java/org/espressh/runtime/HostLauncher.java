@@ -17,23 +17,25 @@ public final class HostLauncher {
             packaged=jar.getJarEntry("org/espressh/jbox/JBox.class")!=null;
             jsDefault=jar.getJarEntry(JavaScriptRuntime.INIT_RESOURCE)!=null
                     && jar.getJarEntry(JavaScriptRuntime.SHELL_RESOURCE)!=null
+                    && jar.getJarEntry(JavaScriptRuntime.TBOX_RESOURCE)!=null
                     && JavaScriptRuntime.isAvailable();
         }
-        List<String> effectiveArgv=packaged&&argv.isEmpty()&&jsDefault?List.of(JavaScriptRuntime.INIT_ENTRY):argv;
+        List<String> effectiveArgv=packaged&&argv.isEmpty()&&jsDefault?List.of(JavaScriptRuntime.TBOX_INIT_ENTRY):argv;
         BootPlan boot=argv.size()>0&&argv.get(0).equals("--boot")?BootPlan.split(argv,cwd,env):
             packaged?BootPlan.packaged(runningArtifact,effectiveArgv,cwd,env):BootPlan.split(argv,cwd,env);
-        if(boot.launcher().equals("js")) {
+        if(boot.launcher().equals("tbox") || boot.launcher().equals("js")) {
             if(!boot.target().equals("init"))
-                throw new KernelException(ErrorCode.ENTRY_NOT_FOUND,"Unsupported JS boot target: "+boot.target());
+                throw new KernelException(ErrorCode.ENTRY_NOT_FOUND,"Unsupported TBox/JS boot target: "+boot.target());
             try(var jar=new JarFile(boot.artifact().toFile())) {
                 if(jar.getJarEntry(JavaScriptRuntime.INIT_RESOURCE)==null
-                        || jar.getJarEntry(JavaScriptRuntime.SHELL_RESOURCE)==null)
+                        || jar.getJarEntry(JavaScriptRuntime.SHELL_RESOURCE)==null
+                        || jar.getJarEntry(JavaScriptRuntime.TBOX_RESOURCE)==null)
                     throw new KernelException(ErrorCode.ENTRY_NOT_FOUND,
-                            "Embedded JS init/shell resources are absent from boot artifact");
+                            "Embedded TBox init/shell resources are absent from boot artifact");
             }
             Path home=Path.of(System.getProperty("java.home")).toRealPath();
             validateHome(home);
-            return new Prepared(boot,home,"js");
+            return new Prepared(boot,home,boot.launcher());
         }
         String entry=boot.launcher().equals("jbox")?"org.espressh.jbox.JBox":boot.launcher();
         if(!entry.matches("[\\p{javaJavaIdentifierStart}][\\p{javaJavaIdentifierPart}.]*"))

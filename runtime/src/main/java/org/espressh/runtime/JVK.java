@@ -126,7 +126,7 @@ public final class JVK implements AutoCloseable {
 
   public EspressoRuntimeProvider.Execution startInit(LaunchRequest request) {
     synchronized (processes) {
-      if (EspressoRuntimeProvider.JAVASCRIPT_INIT_ENTRY.equals(request.argv().get(0))) {
+      if (JavaScriptRuntime.isInitEntry(request.argv().get(0))) {
         Path bootArtifact = request.classpath().isEmpty() ? bootstrap : request.classpath().get(0);
         var launch = provider.prepareJavaScriptSystem(JavaScriptRuntime.Role.INIT, request, bootArtifact);
         var process = processes.createInit(request);

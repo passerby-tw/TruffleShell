@@ -28,6 +28,9 @@ interface JvpRuntime extends AutoCloseable {
     default Runnable interruptHook() {
       return null;
     }
+
+    /** Optional unblock hook invoked before forced Context cancellation (e.g., wake event loop). */
+    default void abort() {}
   }
 
   @Override

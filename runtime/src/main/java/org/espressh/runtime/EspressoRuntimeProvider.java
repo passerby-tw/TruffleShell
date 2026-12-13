@@ -198,6 +198,13 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
     return new RuntimeLaunch(javascriptRuntime.prepare(invocation, null));
   }
 
+  synchronized RuntimeLaunch prepareTboxApplet(
+      LaunchRequest request, Path bootArtifact, java.util.function.LongConsumer attachForeground) {
+    if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
+    var invocation = JavaScriptRuntime.tboxAppletInvocation(request, bootArtifact);
+    return new RuntimeLaunch(javascriptRuntime.prepare(invocation, attachForeground));
+  }
+
   synchronized RuntimeLaunch prepareWasm(LaunchRequest request,
       java.util.function.LongConsumer attachForeground) {
     if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
@@ -565,6 +572,7 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
       if (firstStop) traceWorker("STOP_REQUEST", true);
       try {
         unblockIo.run();
+        if (script instanceof RuntimeLaunch runtimeLaunch) runtimeLaunch.launch().abort();
         if (sys instanceof JvkProcessApi api) api.unblockProcessIo();
         io.unblockBorrowedWriters();
         graphics.beginClose();

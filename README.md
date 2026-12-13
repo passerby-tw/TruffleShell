@@ -168,28 +168,28 @@ On the verified JDK 25 setup above, build the GraalJS distribution:
 mvn -Pjs clean package
 ```
 
-Use `-Pall` to include both GraalJS and GraalPy. Keep `espressh.jar` and its
-sibling `lib/` directory together when moving the distribution.
+Use `-Pall` to include GraalJS, GraalPy, and GraalWasm. Keep
+`truffleshell.jar` and its sibling `lib/` directory together when moving the
+distribution.
 
 ### Start the shell
 
 Start with `js:init` to run the bundled JavaScript init and shell:
 
 ```sh
-java -jar dist/target/espressh/espressh.jar js:init
+java -jar dist/target/truffleshell/truffleshell.jar js:init
 ```
 
-The JavaScript shell reaches the `esh>` prompt before initializing Espresso.
-JVK starts Espresso on demand when you run a Java command. To use the JBox
-shell, run the same `java -jar` command without `js:init`.
+The JavaScript shell reaches the `tsh>` prompt before initializing Espresso.
+JVK starts Espresso on demand when you run a Java command.
 
 ### Run JavaScript commands
 
 Either shell can run JavaScript directly:
 
 ```text
-esh> js -e 'print("hello")' > hello.txt
-esh> js script.js first second
+tsh> js -e 'print("hello")' > hello.txt
+tsh> js script.js first second
 ```
 
 Each command runs in a foreground JVP with its own GraalJS Context. Script
@@ -199,9 +199,32 @@ or guest filesystem access. The shell resolves the entry file from its working
 directory and can redirect standard output and error. Interactive REPL and
 background execution are outside this release's JavaScript scope.
 
+## Optional WebAssembly runtime and coreutils
+
+Build with GraalWasm and the JavaScript shell using `mvn -Pjs,wasm clean package`.
+The `wasm` and `all` profiles bundle the WASI binary and MIT license for
+[uutils coreutils 0.13.0](https://github.com/uutils/coreutils/releases/tag/0.13.0)
+under `dist/target/truffleshell/share/wasm/`.
+Maven downloads and verifies the release archive during packaging, then caches
+it in the local Maven repository for offline builds. To use an existing
+archive, pass `-Dcoreutils.archive=/absolute/path/to/coreutils-0.13.0-wasm32-wasip1.tar.gz`.
+
+```sh
+cd dist/target/truffleshell
+java -jar truffleshell.jar js:init
+```
+
+```text
+tsh> wasm share/wasm/coreutils.wasm ls
+tsh> wasm share/wasm/coreutils.wasm cat share/wasm/LICENSE
+```
+
+Keep `share/wasm/` with the distribution. GraalWasm starts when a Wasm command
+runs.
+
 ## Docker
 
-The [Dockerfile](Dockerfile) uses `ghcr.io/graalvm/jdk-community:25i5-25.0.5.0.3-ol9` for both stages through `GRAALVM_IMAGE`. By default the build stage runs `mvn -B -ntp package` for the Java-only image. Pass `MAVEN_PROFILES` to include optional runtimes in `/opt/espressh/lib/` while keeping the same `java -jar /opt/espressh/espressh.jar` entry point.
+The [Dockerfile](Dockerfile) uses `ghcr.io/graalvm/jdk-community:25i5-25.0.5.0.3-ol9` for both stages through `GRAALVM_IMAGE`. By default the build stage runs `mvn -B -ntp package` for the Java-only image. Pass `MAVEN_PROFILES` to include optional runtimes in `/opt/truffleshell/lib/`. Profiles with Wasm also include coreutils in `/opt/truffleshell/share/wasm/`.
 
 Build the Java-only image from the repository root:
 
@@ -369,6 +392,6 @@ Enter `Y` or press Enter to coordinate shutdown of all JVPs and exit Espressh. E
 | [guest-bootstrap](guest-bootstrap/) | Guest API provider, IO, and AWT adapters |
 | [jbox](jbox/) | `init`, `esh`, and command utilities |
 | [runtime](runtime/) | Host entry point, Espresso/GraalPy integration, and `espressh.jar` packaging |
-| [dist](dist/) | Optional distributions (`-Pjs`, `-Ppython`, `-Pall`) pairing `espressh.jar` with `lib/` |
+| [dist](dist/) | Optional distributions (`-Pjs`, `-Ppython`, `-Pwasm`, `-Pall`) pairing `truffleshell.jar` with `lib/` and bundling coreutils in Wasm builds |
 
 Only applications that explicitly use JVK features, such as requesting a VTS virtual terminal, need `jvk-api`. Ordinary Java applications have no such dependency. Use Maven `provided` scope when depending on the API. Espressh supplies the API and provider at runtime; applications should not bundle JVK or Espresso implementations.

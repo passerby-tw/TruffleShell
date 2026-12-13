@@ -349,7 +349,18 @@ function runBuiltin(words, cmd, isAsync) {
 function resolveManagedCommand(words, cmd, isAsync) {
   const first = words[0];
 
-  if (first === "tsh" || first === "js:tsh" || first === "esh" || first === "js:esh") {
+  if (first === "tbox") {
+    if (words.length < 2) throw configError("Usage: tbox <ps|top|tsh|shutdown> [args...]");
+    return resolveManagedCommand(["tbox:" + words[1], ...words.slice(2)], cmd, isAsync);
+  }
+
+  if (
+    first === "tsh" ||
+    first === "tbox:tsh" ||
+    first === "js:tsh" ||
+    first === "esh" ||
+    first === "js:esh"
+  ) {
     if (words.length !== 1) throw configError(`${first} does not accept arguments`);
     if (cmd.redirected) {
       throw unavailableError("Terminal lifecycle targets do not support output redirection");
@@ -357,7 +368,26 @@ function resolveManagedCommand(words, cmd, isAsync) {
     if (isAsync) {
       throw unavailableError("Nested tsh requires terminal input; background nested tsh is not supported");
     }
-    return buildRequest(shellRuntime, ["js:tsh"], bootClasspath, cmd);
+    return buildRequest(shellRuntime, ["tbox:tsh"], bootClasspath, cmd);
+  }
+
+  if (first === "top" || first === "tbox:top") {
+    if (isAsync) throw unavailableError("top requires the foreground");
+    return buildRequest(shellRuntime, ["tbox:top", ...words.slice(1)], bootClasspath, cmd);
+  }
+
+  if (first === "tbox:ps" || (first === "ps" && cmd.redirected)) {
+    if (isAsync) throw unavailableError("ps requires the foreground");
+    return buildRequest(shellRuntime, ["tbox:ps", ...words.slice(1)], bootClasspath, cmd);
+  }
+
+  if (first === "tbox:shutdown") {
+    if (words.length !== 1) throw configError("shutdown does not accept arguments");
+    if (cmd.redirected) {
+      throw unavailableError("Terminal lifecycle targets do not support output redirection");
+    }
+    if (isAsync) throw unavailableError("shutdown requires the foreground");
+    return buildRequest(shellRuntime, ["tbox:shutdown"], bootClasspath, cmd);
   }
 
   if (first === "js") {
@@ -538,7 +568,7 @@ while (true) {
         if (resolvedCmd.stderr && !resolvedCmd.stderr.path) {
           throw configError("Redirection path must not be empty");
         }
-        if (BUILTINS.has(words[0])) {
+        if (BUILTINS.has(words[0]) && !(words[0] === "ps" && resolvedCmd.redirected)) {
           const res = runBuiltin(words, resolvedCmd, item.isAsync);
           lastStatus = res.status;
           if (res.exitShell) {

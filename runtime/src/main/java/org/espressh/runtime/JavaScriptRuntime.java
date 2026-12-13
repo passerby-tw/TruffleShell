@@ -8,10 +8,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.LongConsumer;
 import org.espressh.core.BootResources;
 import org.espressh.core.ErrorCode;
@@ -19,6 +22,9 @@ import org.espressh.core.KernelException;
 import org.espressh.core.LaunchRequest;
 import org.espressh.core.ProcessIo;
 import org.espressh.core.ProcessRecord;
+import org.espressh.runtime.nodelibs.LibNode;
+import org.espressh.runtime.nodelibs.LibNodeCore;
+import org.espressh.runtime.nodelibs.NodeHostLoop;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 import org.graalvm.polyglot.EnvironmentAccess;
@@ -31,29 +37,45 @@ import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.graalvm.polyglot.proxy.ProxyObject;
 
 /**
- * Lightweight pure ECMAScript runtime ({@code jvk-js}) implementing {@link JvpRuntime}. Hosts PID 1
- * {@code js:init}, PID 2 {@code js:tsh} (and compatible {@code js:esh}), plus isolated foreground
- * {@code js} scripts. System roles use zero-global closure injection (Invariant I-12) over a
- * per-Context sealed {@link JvkModuleFileSystem}.
+ * Pure ECMAScript runtime ({@code jvk-js}) + {@code NodeLibs} ({@code libnode} / {@code
+ * libnodecore}) host for {@code TBox} ({@code tbox:init}, {@code tbox:tsh}, {@code tbox:ps}, {@code
+ * tbox:top}, {@code tbox:shutdown}, plus compatible {@code js:init}/{@code js:tsh}/{@code js:esh})
+ * and isolated foreground {@code js} scripts. All system and NodeLibs primitives are injected via
+ * zero-global closure binding (Invariant I-12) over a per-Context sealed {@link
+ * JvkModuleFileSystem}.
  */
 final class JavaScriptRuntime implements JvpRuntime {
   static final String JS = "js";
-  static final String INIT_ENTRY = "js:init";
-  static final String SHELL_ENTRY = "js:tsh";
-  static final String LEGACY_SHELL_ENTRY = "js:esh";
-  static final String INIT_RESOURCE = "META-INF/truffleshell/init.js";
-  static final String SHELL_RESOURCE = "META-INF/truffleshell/tsh.js";
+  static final String TBOX_INIT_ENTRY = "tbox:init";
+  static final String TBOX_SHELL_ENTRY = "tbox:tsh";
+  static final String TBOX_PS_ENTRY = "tbox:ps";
+  static final String TBOX_TOP_ENTRY = "tbox:top";
+  static final String TBOX_SHUTDOWN_ENTRY = "tbox:shutdown";
+  static final String INIT_ENTRY = TBOX_INIT_ENTRY;
+  static final String SHELL_ENTRY = TBOX_SHELL_ENTRY;
+  static final String LEGACY_INIT_ENTRY = "js:init";
+  static final String LEGACY_SHELL_ENTRY = "js:tsh";
+  static final String LEGACY_ESH_ENTRY = "js:esh";
+  private static final Set<String> TBOX_APPLETS = Set.of("ps", "top", "shutdown");
+
+  static final String INIT_RESOURCE = "META-INF/truffleshell/tbox/init.js";
+  static final String SHELL_RESOURCE = "META-INF/truffleshell/tbox/tsh.js";
+  static final String TBOX_RESOURCE = "META-INF/truffleshell/tbox/tbox.js";
+  private static final String TBOX_PS_RESOURCE = "META-INF/truffleshell/tbox/ps.js";
+  private static final String TBOX_TOP_RESOURCE = "META-INF/truffleshell/tbox/top.js";
+  private static final String TBOX_SHUTDOWN_RESOURCE = "META-INF/truffleshell/tbox/shutdown.js";
+
   private static final String JVK_BOOTSTRAP_MODULE =
       "META-INF/truffleshell/modules/jvk-bootstrap.mjs";
   private static final String JVK_INIT_MODULE = "META-INF/truffleshell/modules/jvk-init.mjs";
   private static final String JVK_SHELL_MODULE = "META-INF/truffleshell/modules/jvk-shell.mjs";
-  private static final String NODE_PATH_MODULE = "META-INF/truffleshell/modules/node-path.mjs";
+  private static final String JVK_TBOX_MODULE = "META-INF/truffleshell/modules/jvk-tbox.mjs";
   private static final String TSH_PARSER_MODULE = "META-INF/truffleshell/modules/tsh-parser.mjs";
 
   private static final Source BIND_BRIDGE_SOURCE =
       Source.newBuilder(
               JS,
-              "import { __bind } from 'jvk:_bootstrap'; export default __bind;",
+              "import { __bind, __seal } from 'jvk:_bootstrap'; export { __bind, __seal };",
               "jvk-bind.mjs")
           .mimeType("application/javascript+module")
           .internal(true)
@@ -68,46 +90,100 @@ final class JavaScriptRuntime implements JvpRuntime {
           .mimeType("application/javascript+module")
           .internal(true)
           .buildLiteral();
+  private static final Source PREIMPORT_TBOX =
+      Source.newBuilder(
+              JS,
+              "import 'jvk:tbox'; import 'node:timers'; import 'node:process';",
+              "jvk-preload-tbox.mjs")
+          .mimeType("application/javascript+module")
+          .internal(true)
+          .buildLiteral();
 
+  private static final LibNode LIB_NODE = new LibNode();
+  private static final LibNodeCore LIB_NODE_CORE_META = new LibNodeCore(List.of());
   private static final String JVK_BOOTSTRAP_SOURCE = loadResource(JVK_BOOTSTRAP_MODULE);
   private static final String JVK_INIT_SOURCE = loadResource(JVK_INIT_MODULE);
   private static final String JVK_SHELL_SOURCE = loadResource(JVK_SHELL_MODULE);
-  private static final String NODE_PATH_SOURCE = loadResource(NODE_PATH_MODULE);
+  private static final String JVK_TBOX_SOURCE = loadResource(JVK_TBOX_MODULE);
   private static final String TSH_PARSER_SOURCE = loadResource(TSH_PARSER_MODULE);
+  private static final String TBOX_PS_SOURCE = loadResource(TBOX_PS_RESOURCE);
+  private static final String TBOX_TOP_SOURCE = loadResource(TBOX_TOP_RESOURCE);
+  private static final String TBOX_SHUTDOWN_SOURCE = loadResource(TBOX_SHUTDOWN_RESOURCE);
+
   private static final Source INIT_SOURCE =
-      Source.newBuilder(JS, loadResource(INIT_RESOURCE), "jar:truffleshell/init.js")
+      Source.newBuilder(JS, loadResource(INIT_RESOURCE), "jar:truffleshell/tbox/init.js")
           .mimeType("application/javascript+module")
           .buildLiteral();
   private static final Source SHELL_SOURCE =
-      Source.newBuilder(JS, loadResource(SHELL_RESOURCE), "jar:truffleshell/tsh.js")
+      Source.newBuilder(JS, loadResource(SHELL_RESOURCE), "jar:truffleshell/tbox/tsh.js")
+          .mimeType("application/javascript+module")
+          .buildLiteral();
+  private static final Source TBOX_SOURCE =
+      Source.newBuilder(JS, loadResource(TBOX_RESOURCE), "jar:truffleshell/tbox/tbox.js")
           .mimeType("application/javascript+module")
           .buildLiteral();
 
-  private static final Map<String, String> INIT_MODULES =
-      Map.of(
-          JvkModuleFileSystem.BOOTSTRAP_SPEC, JVK_BOOTSTRAP_SOURCE,
-          "jvk:init", JVK_INIT_SOURCE,
-          "node:path", NODE_PATH_SOURCE);
-  private static final Map<String, String> SHELL_MODULES =
-      Map.of(
-          JvkModuleFileSystem.BOOTSTRAP_SPEC, JVK_BOOTSTRAP_SOURCE,
-          "jvk:shell", JVK_SHELL_SOURCE,
-          "node:path", NODE_PATH_SOURCE,
-          "tsh:parser", TSH_PARSER_SOURCE);
+  private static final Map<String, String> INIT_MODULES = buildInitModules();
+  private static final Map<String, String> SHELL_MODULES = buildShellModules();
+  private static final Map<String, String> TBOX_APPLET_MODULES = buildTboxAppletModules();
+
+  private static Map<String, String> buildInitModules() {
+    Map<String, String> m = new HashMap<>(LIB_NODE.modules());
+    m.put(JvkModuleFileSystem.BOOTSTRAP_SPEC, JVK_BOOTSTRAP_SOURCE);
+    m.put("jvk:init", JVK_INIT_SOURCE);
+    return Map.copyOf(m);
+  }
+
+  private static Map<String, String> buildShellModules() {
+    Map<String, String> m = new HashMap<>(LIB_NODE.modules());
+    m.put(JvkModuleFileSystem.BOOTSTRAP_SPEC, JVK_BOOTSTRAP_SOURCE);
+    m.put("jvk:shell", JVK_SHELL_SOURCE);
+    m.put("tsh:parser", TSH_PARSER_SOURCE);
+    return Map.copyOf(m);
+  }
+
+  private static Map<String, String> buildTboxAppletModules() {
+    Map<String, String> m = new HashMap<>(LIB_NODE.modules());
+    m.putAll(LIB_NODE_CORE_META.modules());
+    m.put(JvkModuleFileSystem.BOOTSTRAP_SPEC, JVK_BOOTSTRAP_SOURCE);
+    m.put("jvk:tbox", JVK_TBOX_SOURCE);
+    m.put("tbox:ps", TBOX_PS_SOURCE);
+    m.put("tbox:top", TBOX_TOP_SOURCE);
+    m.put("tbox:shutdown", TBOX_SHUTDOWN_SOURCE);
+    return Map.copyOf(m);
+  }
 
   enum Role {
     SCRIPT,
     INIT,
-    SHELL
+    SHELL,
+    TBOX_APPLET
   }
 
-  record Invocation(Role role, String code, Path file, List<String> arguments, Path bootArtifact) {}
+  record Invocation(
+      Role role,
+      String code,
+      Path file,
+      String appletName,
+      List<String> arguments,
+      Path bootArtifact) {}
 
   private Engine engine;
   private boolean closed;
 
+  static boolean isInitEntry(String entry) {
+    return TBOX_INIT_ENTRY.equals(entry) || LEGACY_INIT_ENTRY.equals(entry);
+  }
+
   static boolean isShellEntry(String entry) {
-    return SHELL_ENTRY.equals(entry) || LEGACY_SHELL_ENTRY.equals(entry);
+    return TBOX_SHELL_ENTRY.equals(entry)
+        || LEGACY_SHELL_ENTRY.equals(entry)
+        || LEGACY_ESH_ENTRY.equals(entry);
+  }
+
+  static boolean isTboxAppletEntry(String entry) {
+    if (entry == null || !entry.startsWith("tbox:")) return false;
+    return TBOX_APPLETS.contains(entry.substring("tbox:".length()));
   }
 
   static boolean isAvailable() {
@@ -152,7 +228,12 @@ final class JavaScriptRuntime implements JvpRuntime {
     var words = request.argv();
     if (words.size() >= 3 && words.get(1).equals("-e")) {
       return new Invocation(
-          Role.SCRIPT, words.get(2), null, List.copyOf(words.subList(3, words.size())), null);
+          Role.SCRIPT,
+          words.get(2),
+          null,
+          null,
+          List.copyOf(words.subList(3, words.size())),
+          null);
     }
     if (words.size() >= 2 && !words.get(1).startsWith("-") && words.get(1).endsWith(".js")) {
       try {
@@ -160,6 +241,7 @@ final class JavaScriptRuntime implements JvpRuntime {
             Role.SCRIPT,
             null,
             request.cwd().resolve(words.get(1)),
+            null,
             List.copyOf(words.subList(2, words.size())),
             null);
       } catch (InvalidPathException failure) {
@@ -178,7 +260,21 @@ final class JavaScriptRuntime implements JvpRuntime {
       throw new KernelException(ErrorCode.CONFIG_ERROR, "Unsupported init arguments");
     if (role == Role.SHELL && request.argv().size() != 1)
       throw new KernelException(ErrorCode.CONFIG_ERROR, "tsh does not accept arguments");
-    return new Invocation(role, null, null, List.of(), Objects.requireNonNull(bootArtifact));
+    return new Invocation(role, null, null, null, List.of(), Objects.requireNonNull(bootArtifact));
+  }
+
+  static Invocation tboxAppletInvocation(LaunchRequest request, Path bootArtifact) {
+    String entry = request.argv().get(0);
+    if (!isTboxAppletEntry(entry)) {
+      throw new KernelException(ErrorCode.ENTRY_NOT_FOUND, "Unknown TBox applet: " + entry);
+    }
+    String applet = entry.substring("tbox:".length());
+    List<String> args =
+        request.argv().size() > 1
+            ? List.copyOf(request.argv().subList(1, request.argv().size()))
+            : List.of();
+    return new Invocation(
+        Role.TBOX_APPLET, null, null, applet, args, Objects.requireNonNull(bootArtifact));
   }
 
   Launch prepare(Invocation invocation, LongConsumer attachForeground) {
@@ -202,6 +298,7 @@ final class JavaScriptRuntime implements JvpRuntime {
     private final Invocation invocation;
     private final LongConsumer attachForeground;
     private volatile JvkModuleFileSystem moduleFs;
+    private volatile NodeHostLoop hostLoop;
 
     Launch(Engine sharedEngine, Invocation invocation, LongConsumer attachForeground) {
       this.sharedEngine = sharedEngine;
@@ -212,6 +309,12 @@ final class JavaScriptRuntime implements JvpRuntime {
     @Override
     public LongConsumer attachForeground() {
       return attachForeground;
+    }
+
+    @Override
+    public void abort() {
+      NodeHostLoop loop = hostLoop;
+      if (loop != null) loop.close();
     }
 
     @Override
@@ -247,6 +350,13 @@ final class JavaScriptRuntime implements JvpRuntime {
               .option("js.esm-eval-returns-exports", "true")
               .allowIO(IOAccess.newBuilder().fileSystem(fs).build());
         }
+        case TBOX_APPLET -> {
+          JvkModuleFileSystem fs = new JvkModuleFileSystem(TBOX_APPLET_MODULES);
+          moduleFs = fs;
+          builder
+              .option("js.esm-eval-returns-exports", "true")
+              .allowIO(IOAccess.newBuilder().fileSystem(fs).build());
+        }
       }
       return builder.build();
     }
@@ -271,7 +381,7 @@ final class JavaScriptRuntime implements JvpRuntime {
               context,
               moduleFs,
               PREIMPORT_INIT,
-              initBridge(process.request(), api, invocation.bootArtifact()));
+              Map.of("default", initBridge(process.request(), api, invocation.bootArtifact())));
           context.eval(INIT_SOURCE);
           yield 0;
         }
@@ -280,28 +390,86 @@ final class JavaScriptRuntime implements JvpRuntime {
             throw new KernelException(
                 ErrorCode.ACCESS_DENIED, "Shell bridge requires shell JvkProcessApi");
           bootstrapClosure(
-              context, moduleFs, PREIMPORT_SHELL, shellBridge(process.request(), io, api));
+              context,
+              moduleFs,
+              PREIMPORT_SHELL,
+              Map.of("default", shellBridge(process.request(), io, api)));
           context.eval(SHELL_SOURCE);
           yield 0;
+        }
+        case TBOX_APPLET -> {
+          if (!(sys instanceof JvkProcessApi api))
+            throw new KernelException(
+                ErrorCode.ACCESS_DENIED, "TBox bridge requires JvkProcessApi");
+          List<String> nodeArgv = new ArrayList<>(invocation.arguments().size() + 2);
+          nodeArgv.add("tbox");
+          nodeArgv.add(invocation.appletName());
+          nodeArgv.addAll(invocation.arguments());
+          try (var loop =
+                  new NodeHostLoop(process.request().cwd(), process.request().environment(), io);
+              var nodeCore = new LibNodeCore(nodeArgv)) {
+            hostLoop = loop;
+            ProxyObject coreBridge = nodeCore.bridge(loop);
+            bootstrapClosure(
+                context,
+                moduleFs,
+                PREIMPORT_TBOX,
+                Map.of(
+                    "tbox", tboxBridge(invocation, api),
+                    "timers", coreBridge,
+                    "process", coreBridge));
+            context.eval(TBOX_SOURCE);
+            yield loop.drainUntilDone();
+          } finally {
+            hostLoop = null;
+          }
         }
       };
     }
   }
 
   /**
-   * Invariant I-12 zero-global closure injection: passes {@code bridge} directly into the private
-   * module closure via {@code bootstrapFn.execute(bridge)}, preloads the role module, and seals
-   * {@code jvk:_bootstrap} before guest entry runs. Nothing is ever attached to {@code globalThis}.
+   * Invariant I-12 zero-global closure injection: binds each named bridge directly into the
+   * private {@code jvk:_bootstrap} closure, preloads the role/NodeLibs modules so they consume
+   * their one-shot handles, and permanently seals {@code jvk:_bootstrap} before guest entry runs.
+   * Nothing is ever attached to {@code globalThis}.
    */
   private static void bootstrapClosure(
-      Context context, JvkModuleFileSystem fs, Source preimport, ProxyObject bridge) {
+      Context context,
+      JvkModuleFileSystem fs,
+      Source preimport,
+      Map<String, ProxyObject> bridges) {
+    Value sealFn = null;
     try {
       Value exports = context.eval(BIND_BRIDGE_SOURCE);
-      exports.getMember("default").execute(bridge);
+      Value bindFn = exports.getMember("__bind");
+      sealFn = exports.getMember("__seal");
+      for (var entry : bridges.entrySet()) {
+        bindFn.execute(entry.getKey(), entry.getValue());
+      }
       context.eval(preimport);
     } finally {
+      if (sealFn != null) {
+        try {
+          sealFn.executeVoid();
+        } catch (RuntimeException ignored) {
+          // Context may already be cancelling; FileSystem seal below still enforces closure.
+        }
+      }
       if (fs != null) fs.sealBootstrap();
     }
+  }
+
+  private static ProxyObject tboxBridge(Invocation invocation, JvkProcessApi api) {
+    Map<String, Object> members = new LinkedHashMap<>();
+    members.put("appletName", (ProxyExecutable) args -> invocation.appletName());
+    members.put(
+        "appletArgs",
+        (ProxyExecutable)
+            args -> ProxyArray.fromList(List.copyOf(invocation.arguments())));
+    members.put("processList", delegateMember(api, "processList"));
+    members.put("requestShutdown", delegateMember(api, "requestShutdown"));
+    return ProxyObject.fromMap(members);
   }
 
   private static ProxyObject initBridge(
@@ -475,10 +643,12 @@ final class JavaScriptRuntime implements JvpRuntime {
 
   private static String loadResource(String path) {
     try (InputStream in = JavaScriptRuntime.class.getClassLoader().getResourceAsStream(path)) {
-      if (in == null) throw new IllegalStateException("Missing embedded JS resource: " + path);
+      if (in == null) {
+        throw new IllegalStateException("Missing embedded TruffleShell resource: " + path);
+      }
       return new String(in.readAllBytes(), StandardCharsets.UTF_8);
     } catch (IOException failure) {
-      throw new UncheckedIOException("Cannot load embedded JS resource: " + path, failure);
+      throw new UncheckedIOException("Cannot read embedded TruffleShell resource: " + path, failure);
     }
   }
 }

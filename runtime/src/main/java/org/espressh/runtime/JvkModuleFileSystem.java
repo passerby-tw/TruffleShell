@@ -57,7 +57,11 @@ final class JvkModuleFileSystem implements FileSystem {
     if (uri != null) {
       String scheme = uri.getScheme();
       String part = uri.getSchemeSpecificPart();
-      if (("jvk".equals(scheme) || "node".equals(scheme) || "tsh".equals(scheme)) && part != null) {
+      if (("jvk".equals(scheme)
+              || "node".equals(scheme)
+              || "tsh".equals(scheme)
+              || "tbox".equals(scheme))
+          && part != null) {
         String spec = scheme + ":" + part;
         if (allowed(spec)) return Path.of(VIRTUAL_PREFIX + spec);
       }

@@ -397,11 +397,12 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
     synchronized (this) {
       processAuthorized();
       String entry = request.argv().get(0);
-      if (entry.equals(EspressoRuntimeProvider.JAVASCRIPT_INIT_ENTRY))
-        throw denied("js:init is reserved for PID 1");
+      if (JavaScriptRuntime.isInitEntry(entry))
+        throw denied(entry + " is reserved for PID 1");
       boolean python = entry.equals(EspressoRuntimeProvider.PYTHON_ENTRY);
       boolean wasm = entry.equals(EspressoRuntimeProvider.WASM_ENTRY);
       boolean script = python || wasm || entry.equals(EspressoRuntimeProvider.JAVASCRIPT_ENTRY);
+      boolean tboxApplet = JavaScriptRuntime.isTboxAppletEntry(entry);
       String language = python ? "Python" : wasm ? "WebAssembly" : "JavaScript";
       EspressoRuntimeProvider.ScriptLaunch scriptLaunch = null;
       RuntimeProfile profile = null;
@@ -433,24 +434,32 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
         String ownerDispatcher = shellDispatcher;
         boolean distribution = !script && allowed && kernel != null && !ownerDispatcher.isEmpty()
             && kernel.sameDistribution(shellClasspath, request);
+        boolean jsDistribution =
+            distribution && ("tbox".equals(ownerDispatcher) || "js".equals(ownerDispatcher));
         boolean nested = packagedShell != null
             || distribution && (request.argv().get(0).equals(ownerDispatcher + ":tsh")
-                || request.argv().get(0).equals(ownerDispatcher + ":esh"));
+                || request.argv().get(0).equals(ownerDispatcher + ":esh"))
+            || jsDistribution && JavaScriptRuntime.isShellEntry(request.argv().get(0));
         if (!nested && JavaScriptRuntime.isShellEntry(request.argv().get(0)))
           throw denied(request.argv().get(0) + " requires foreground shell authority");
-        boolean shutdown = distribution && request.argv().get(0).equals(ownerDispatcher + ":shutdown");
-        boolean outputApplet = distribution && request.redirectsOutput()
+        boolean tboxShutdown = jsDistribution && JavaScriptRuntime.TBOX_SHUTDOWN_ENTRY.equals(entry);
+        boolean shutdown = tboxShutdown
+            || (distribution && request.argv().get(0).equals(ownerDispatcher + ":shutdown"));
+        if (tboxApplet && (!jsDistribution || vts.foreground(terminal) != caller || vts.closing(terminal)))
+          throw denied(entry + " requires foreground TBox shell authority");
+        boolean tboxForeground = tboxApplet && !tboxShutdown;
+        boolean outputApplet = !tboxApplet && distribution && request.redirectsOutput()
             && request.argv().get(0).startsWith(ownerDispatcher + ":");
-        boolean foregroundChild = nested || script;
+        boolean foregroundChild = nested || script || tboxForeground;
         var child = table.spawn(caller, request);
         boolean foregroundAttached = false;
         try {
           // Output inheritance grants neither terminal input nor foreground/control authority.
           var output = effectiveIo;
-          if (!script && output == null) throw denied("Caller IO is not initialized");
+          if (!script && !tboxForeground && output == null) throw denied("Caller IO is not initialized");
           var childApi = new JvkProcessApi(table, provider, profiles, vts,
               foregroundChild || shutdown ? terminal : -1, child.pid(), nested);
-          if (!script && terminalKernel != null) childApi.forTerminals(terminalKernel);
+          if (!script && !tboxApplet && terminalKernel != null) childApi.forTerminals(terminalKernel);
           if (outputApplet) {
             // The same distribution applet retains its shell's read-only process view.
             // This does not grant terminal input, foreground, spawn, kill or shutdown authority.
@@ -458,10 +467,15 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
             childApi.inspectionOwner = caller;
             childApi.kernel = kernel;
           }
+          if (tboxForeground) {
+            // Foreground TBox applets (ps, top) receive strictly read-only processList inspection.
+            childApi.appletInspection = true;
+            childApi.kernel = kernel;
+          }
           if (nested) childApi.forShell(kernel, ownerDispatcher,
               packagedShell == null ? request.classpath() : packagedShell.classpath());
           if (shutdown) childApi.forShutdown(kernel);
-          if (nested) {
+          if (nested || tboxForeground) {
             vts.pushForeground(terminal, caller, child.pid());
             foregroundAttached = true;
           }
@@ -472,7 +486,9 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
                   JavaScriptRuntime.Role.SHELL,
                   request,
                   request.classpath().get(0))
-              : scriptLaunch;
+              : tboxApplet
+                  ? provider.prepareTboxApplet(request, request.classpath().get(0), null)
+                  : scriptLaunch;
           var execution = provider.start(child, launch == null ? profile : null, childIo, childApi, launch);
           var completion = execution.cleanupCompletion();
           if (foregroundChild) {
