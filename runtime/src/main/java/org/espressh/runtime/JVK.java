@@ -126,6 +126,20 @@ public final class JVK implements AutoCloseable {
 
   public EspressoRuntimeProvider.Execution startInit(LaunchRequest request) {
     synchronized (processes) {
+      if (EspressoRuntimeProvider.JAVASCRIPT_INIT_ENTRY.equals(request.argv().get(0))) {
+        Path bootArtifact = request.classpath().isEmpty() ? bootstrap : request.classpath().get(0);
+        var launch = provider.prepareJavaScriptSystem(JavaScriptRuntime.Role.INIT, request, bootArtifact);
+        var process = processes.createInit(request);
+        return provider.start(
+            process,
+            null,
+            new ProcessIo(
+                InputStream.nullInputStream(),
+                OutputStream.nullOutputStream(),
+                OutputStream.nullOutputStream()),
+            bind(process.pid(), -1, false).forInit(this),
+            launch);
+      }
       var profile = runtimes.forLaunch(request.runtimeId());
       var process = processes.createInit(request);
       return provider.start(
@@ -165,15 +179,28 @@ public final class JVK implements AutoCloseable {
       long parent, LaunchRequest request,
       java.util.function.LongFunction<VirtualTerminalService.Terminal> attach) {
     synchronized (processes) {
-      var profile = runtimes.forLaunch(request.runtimeId());
+      boolean jsShell = EspressoRuntimeProvider.JAVASCRIPT_SHELL_ENTRY.equals(request.argv().get(0));
+      var jsLaunch = jsShell
+          ? provider.prepareJavaScriptSystem(
+              JavaScriptRuntime.Role.SHELL,
+              request,
+              request.classpath().isEmpty() ? bootstrap : request.classpath().get(0))
+          : null;
+      var profile = jsShell ? null : runtimes.forLaunch(request.runtimeId());
       var process = processes.spawn(parent, request);
       VirtualTerminalService.Terminal vt = null;
       try {
         vt = attach.apply(process.pid());
         var attached = vt;
         terminalOwners.put(process.pid(), vt.id());
-        var execution =
-            provider.start(
+        var execution = jsShell
+            ? provider.start(
+                process,
+                null,
+                terminals.processIo(vt.id(), process.pid()),
+                bind(process.pid(), vt.id(), true).forShell(this),
+                jsLaunch)
+            : provider.start(
                 process,
                 profile,
                 terminals.processIo(vt.id(), process.pid()),

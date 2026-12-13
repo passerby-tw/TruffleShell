@@ -23,11 +23,18 @@ import static org.espressh.runtime.ExecutionTiming.Phase.*;
  */
 public final class EspressoRuntimeProvider implements AutoCloseable {
   private static final boolean TRACE_WORKERS = Boolean.getBoolean("espressh.worker.trace");
-  private final Engine engine;
+  private Engine engine;
   private Engine pythonEngine;
+  private final JavaScriptRuntime javascriptRuntime = new JavaScriptRuntime();
+
+  synchronized Engine javaEngine() {
+    if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
+    if (engine == null) engine = newEngine();
+    return engine;
+  }
 
   String engineVersion() {
-    return engine.getVersion();
+    return javaEngine().getVersion();
   }
 
   private static Engine newEngine() {
@@ -107,13 +114,6 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
       Path bootstrapClasspath, java.util.function.Consumer<Execution> onStarted) {
     this.onStarted = Objects.requireNonNull(onStarted);
     this.guestClasspath = GuestClasspath.open(Objects.requireNonNull(bootstrapClasspath));
-    try {
-      this.engine = newEngine();
-    } catch (RuntimeException | Error failure) {
-      try { guestClasspath.close(); }
-      catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
-      throw failure;
-    }
   }
 
   List<Path> distributionClasspath(List<Path> application) {
@@ -146,11 +146,39 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
   }
 
   static final String PYTHON_ENTRY = ":python";
+  static final String JAVASCRIPT_ENTRY = ":js";
+  static final String JAVASCRIPT_INIT_ENTRY = JavaScriptRuntime.INIT_ENTRY;
+  static final String JAVASCRIPT_SHELL_ENTRY = JavaScriptRuntime.SHELL_ENTRY;
+
+  sealed interface ScriptLaunch permits PythonLaunch, JavaScriptLaunch {
+    java.util.function.LongConsumer attachForeground();
+  }
+
+  record JavaScriptLaunch(JvpRuntime.Launch launch) implements ScriptLaunch {
+    @Override
+    public java.util.function.LongConsumer attachForeground() {
+      return launch.attachForeground();
+    }
+  }
+
+  synchronized JavaScriptLaunch prepareJavaScript(LaunchRequest request,
+      java.util.function.LongConsumer attachForeground) {
+    if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
+    var invocation = JavaScriptRuntime.parse(request);
+    return new JavaScriptLaunch(javascriptRuntime.prepare(invocation, attachForeground));
+  }
+
+  synchronized JavaScriptLaunch prepareJavaScriptSystem(
+      JavaScriptRuntime.Role role, LaunchRequest request, Path bootArtifact) {
+    if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
+    var invocation = JavaScriptRuntime.systemInvocation(role, request, bootArtifact);
+    return new JavaScriptLaunch(javascriptRuntime.prepare(invocation, null));
+  }
 
   record PythonLaunch(Engine engine, PythonRuntime.Invocation invocation,
                       java.util.function.LongConsumer attachForeground,
                       java.util.function.LongConsumer interruptInput,
-                      java.util.function.LongConsumer clearInterrupt) {}
+                      java.util.function.LongConsumer clearInterrupt) implements ScriptLaunch {}
 
   synchronized PythonLaunch preparePython(LaunchRequest request,
                                           java.util.function.LongConsumer attachForeground,
@@ -178,9 +206,9 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
         clearInterrupt);
   }
 
-  synchronized Execution startPython(ProcessRecord process, ProcessIo io, Object sys,
-                                     PythonLaunch launch) {
-    return start(process, null, io, sys, false, Objects.requireNonNull(launch));
+  synchronized Execution start(
+      ProcessRecord process, RuntimeProfile profile, ProcessIo io, Object sys, ScriptLaunch script) {
+    return start(process, profile, io, sys, false, script);
   }
 
   private Execution start(
@@ -189,12 +217,12 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
       ProcessIo io,
       Object sys,
       boolean appletWorker,
-      PythonLaunch python) {
+      ScriptLaunch script) {
     Objects.requireNonNull(process);
     Objects.requireNonNull(io);
     Objects.requireNonNull(sys);
     if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
-    if (python == null) {
+    if (script == null) {
       Objects.requireNonNull(profile);
       if (!profile.id().equals(process.request().runtimeId()))
         throw new KernelException(ErrorCode.RUNTIME_NOT_FOUND, "Runtime profile mismatch");
@@ -206,12 +234,12 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
     if (executions.containsKey(process.pid()))
       throw new KernelException(ErrorCode.INVALID_STATE, "PID already has an execution");
     process.starting();
-    Execution execution = new Execution(process, profile, io, sys, appletWorker, python);
+    Execution execution = new Execution(process, profile, io, sys, appletWorker, script);
     executions.put(process.pid(), execution);
     try {
-      if (python != null) {
+      if (script != null) {
         onStarted.accept(execution);
-        python.attachForeground().accept(process.pid());
+        if (script.attachForeground() != null) script.attachForeground().accept(process.pid());
       }
       execution.worker.start();
     } catch (RuntimeException | Error failure) {
@@ -226,7 +254,7 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
       execution.cleanup.complete(null);
       throw failure;
     }
-    if (python == null) onStarted.accept(execution);
+    if (script == null) onStarted.accept(execution);
     return execution;
   }
 
@@ -240,7 +268,7 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
     private final Thread worker;
     private final CompletableFuture<Void> cleanup = new CompletableFuture<>();
     private final boolean appletWorker;
-    private final PythonLaunch python;
+    private final ScriptLaunch script;
     private PythonRuntime.Session pythonSession;
     private boolean pythonInterruptPending;
     private final LinkedBlockingQueue<AppletCommand> commands = new LinkedBlockingQueue<>();
@@ -263,14 +291,14 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
         ProcessIo io,
         Object sys,
         boolean appletWorker,
-        PythonLaunch python) {
+        ScriptLaunch script) {
       this.process = process;
       this.profile = profile;
       this.io = io;
       this.sys = sys;
       this.graphics = new org.espressh.runtime.graphics.HostGraphicsService(process.pid());
       this.appletWorker = appletWorker;
-      this.python = python;
+      this.script = script;
       environment =
           new org.espressh.runtime.substitutions.EnvSubstitution.EnvironmentState(
               process.request().environment());
@@ -362,7 +390,7 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
     }
 
     Runnable pythonInterrupt() {
-      if (python == null) return null;
+      if (!(script instanceof PythonLaunch)) return null;
       return () -> {
         PythonRuntime.Session session;
         synchronized (this) {
@@ -575,7 +603,22 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
           throw new KernelException(ErrorCode.START_FAILED,
               "Cannot open redirected output: " + failure.getMessage(), failure);
         }
-        if (python != null) {
+        if (script instanceof JavaScriptLaunch javascript) {
+          timing.begin(CONTEXT_BUILD);
+          created = javascript.launch().create(process, io, sys);
+          synchronized (this) {
+            context = created;
+            if (stop) throw new StoppedBeforeEntry();
+            process.running();
+            entryStarted = true;
+            ready.complete(null);
+          }
+          timing.begin(MAIN);
+          int exitCode = javascript.launch().run(created, process, io, sys);
+          result = ProcessOutcome.exited(exitCode);
+          return;
+        }
+        if (script instanceof PythonLaunch python) {
           timing.begin(CONTEXT_BUILD);
           created = PythonRuntime.create(python.engine(), python.invocation(), request, io);
           synchronized (this) {
@@ -605,7 +648,7 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
         timing.begin(CONTEXT_CONFIG);
         var builder =
             Context.newBuilder("java")
-                .engine(engine)
+                .engine(javaEngine())
                 .allowExperimentalOptions(true)
                 .allowIO(IOAccess.ALL)
                 .allowCreateThread(true)
@@ -717,7 +760,7 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
         timing.begin(ENTRY_END);
         // Both a returned main and a failed Java boot can leave Guest threads running.
         // Cancellation for cleanup alone preserves the original process outcome.
-        boolean cancelOnClose = python != null || diagnosticCause == null
+        boolean cancelOnClose = script != null || diagnosticCause == null
             || (initializingJava && result != null && result.state() == ProcessState.FAILED);
         traceWorker("ENTRY_ENDED", false);
         org.espressh.runtime.substitutions.EnvSubstitution.end();
@@ -864,9 +907,13 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
     for (Execution execution : active) execution.stop();
     for (Execution execution : active) execution.cleanupCompletion().join();
     try {
-      if (pythonEngine != null) pythonEngine.close();
+      try {
+        javascriptRuntime.close();
+      } finally {
+        if (pythonEngine != null) pythonEngine.close();
+      }
     } finally {
-      try { engine.close(); }
+      try { if (engine != null) engine.close(); }
       finally { guestClasspath.close(); }
     }
   }

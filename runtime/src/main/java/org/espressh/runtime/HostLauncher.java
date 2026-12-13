@@ -17,6 +17,19 @@ public final class HostLauncher {
         }
         BootPlan boot=argv.size()>0&&argv.get(0).equals("--boot")?BootPlan.split(argv,cwd,env):
             packaged?BootPlan.packaged(runningArtifact,argv,cwd,env):BootPlan.split(argv,cwd,env);
+        if(boot.launcher().equals("js")) {
+            if(!boot.target().equals("init"))
+                throw new KernelException(ErrorCode.ENTRY_NOT_FOUND,"Unsupported JS boot target: "+boot.target());
+            try(var jar=new JarFile(boot.artifact().toFile())) {
+                if(jar.getJarEntry(JavaScriptRuntime.INIT_RESOURCE)==null
+                        || jar.getJarEntry(JavaScriptRuntime.SHELL_RESOURCE)==null)
+                    throw new KernelException(ErrorCode.ENTRY_NOT_FOUND,
+                            "Embedded JS init/shell resources are absent from boot artifact");
+            }
+            Path home=Path.of(System.getProperty("java.home")).toRealPath();
+            validateHome(home);
+            return new Prepared(boot,home,"js");
+        }
         String entry=boot.launcher().equals("jbox")?"org.espressh.jbox.JBox":boot.launcher();
         if(!entry.matches("[\\p{javaJavaIdentifierStart}][\\p{javaJavaIdentifierPart}.]*"))
             throw new KernelException(ErrorCode.ENTRY_NOT_FOUND,"Invalid managed launcher class");

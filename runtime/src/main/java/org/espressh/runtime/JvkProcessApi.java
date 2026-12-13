@@ -6,6 +6,7 @@ import java.io.UncheckedIOException;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Function;
+import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 import org.espressh.core.*;
 import org.graalvm.polyglot.Value;
@@ -395,41 +396,59 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
   public long spawn(LaunchRequest request) {
     synchronized (this) {
       processAuthorized();
-      if (request.argv().get(0).equals(EspressoRuntimeProvider.PYTHON_ENTRY))
-        return spawnPython(request);
-      if (!allowed && (!request.runtimeId().equals(table.inspect(caller).request().runtimeId())
-          || JavaInvocation.selectsHome(request)))
-        throw denied("Ordinary child must use its caller's Guest runtime");
-      var prepared = allowed && kernel != null ? kernel.prepareLaunch(request)
-          : JavaInvocation.prepare(request, this::profile,
-              home -> { throw denied("Guest JavaHome selection requires JVK authority"); });
-      request = prepared.request();
-      rejectLifecycleRedirection(request);
-      var packagedShell = kernel == null ? null : kernel.packagedShell(request, shellDispatcher);
-      if (packagedShell != null && request.redirectsOutput())
-        throw new KernelException(ErrorCode.CONFIG_ERROR,
-            "Output redirection is not supported for lifecycle targets");
+      String entry = request.argv().get(0);
+      if (entry.equals(EspressoRuntimeProvider.JAVASCRIPT_INIT_ENTRY))
+        throw denied("js:init is reserved for PID 1");
+      boolean python = entry.equals(EspressoRuntimeProvider.PYTHON_ENTRY);
+      boolean script = python || entry.equals(EspressoRuntimeProvider.JAVASCRIPT_ENTRY);
+      String language = python ? "Python" : "JavaScript";
+      EspressoRuntimeProvider.ScriptLaunch scriptLaunch = null;
+      RuntimeProfile profile = null;
+      JarEntryPlan packagedShell = null;
+      if (script) {
+        scriptLaunch = prepareScriptLaunch(request, python, language);
+        request = new LaunchRequest(entry, request.argv(), request.cwd(), request.environment(),
+            List.of(), request.stdoutPath(), request.stdoutAppend(),
+            request.stderrPath(), request.stderrAppend());
+      } else {
+        if (!allowed && (!request.runtimeId().equals(table.inspect(caller).request().runtimeId())
+            || JavaInvocation.selectsHome(request)))
+          throw denied("Ordinary child must use its caller's Guest runtime");
+        var prepared = allowed && kernel != null ? kernel.prepareLaunch(request)
+            : JavaInvocation.prepare(request, this::profile,
+                home -> { throw denied("Guest JavaHome selection requires JVK authority"); });
+        request = prepared.request();
+        profile = prepared.profile();
+        rejectLifecycleRedirection(request);
+        packagedShell = kernel == null ? null : kernel.packagedShell(request, shellDispatcher);
+        if (packagedShell != null && request.redirectsOutput())
+          throw new KernelException(ErrorCode.CONFIG_ERROR,
+              "Output redirection is not supported for lifecycle targets");
+      }
       synchronized (table) {
         processAuthorized();
-        RuntimeProfile profile = prepared.profile();
+        if (script && (vts.foreground(terminal) != caller || vts.closing(terminal)))
+          throw denied(language + " launch requires the running foreground shell");
         String ownerDispatcher = shellDispatcher;
-        boolean distribution = allowed && kernel != null && !ownerDispatcher.isEmpty()
+        boolean distribution = !script && allowed && kernel != null && !ownerDispatcher.isEmpty()
             && kernel.sameDistribution(shellClasspath, request);
         boolean nested = packagedShell != null
             || distribution && request.argv().get(0).equals(ownerDispatcher + ":esh");
+        if (!nested && EspressoRuntimeProvider.JAVASCRIPT_SHELL_ENTRY.equals(request.argv().get(0)))
+          throw denied("js:esh requires foreground shell authority");
         boolean shutdown = distribution && request.argv().get(0).equals(ownerDispatcher + ":shutdown");
         boolean outputApplet = distribution && request.redirectsOutput()
             && request.argv().get(0).startsWith(ownerDispatcher + ":");
+        boolean foregroundChild = nested || script;
         var child = table.spawn(caller, request);
-        boolean foreground = false;
+        boolean foregroundAttached = false;
         try {
           // Output inheritance grants neither terminal input nor foreground/control authority.
           var output = effectiveIo;
-          if (output == null) throw denied("Caller IO is not initialized");
-          var childApi =
-              new JvkProcessApi(table, provider, profiles, vts,
-                  nested || shutdown ? terminal : -1, child.pid(), nested);
-          if (terminalKernel != null) childApi.forTerminals(terminalKernel);
+          if (!script && output == null) throw denied("Caller IO is not initialized");
+          var childApi = new JvkProcessApi(table, provider, profiles, vts,
+              foregroundChild || shutdown ? terminal : -1, child.pid(), nested);
+          if (!script && terminalKernel != null) childApi.forTerminals(terminalKernel);
           if (outputApplet) {
             // The same distribution applet retains its shell's read-only process view.
             // This does not grant terminal input, foreground, spawn, kill or shutdown authority.
@@ -442,21 +461,40 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
           if (shutdown) childApi.forShutdown(kernel);
           if (nested) {
             vts.pushForeground(terminal, caller, child.pid());
-            foreground = true;
+            foregroundAttached = true;
           }
-          var execution = provider.start(child, profile,
-              nested ? vts.processIo(terminal, child.pid())
-                  : ProcessIo.background(output.out(), output.err()), childApi);
-          var restored = nested ? execution.cleanupCompletion().whenComplete((unused, failure) -> {
-            if (failure == null) restoreForeground(child.pid());
-          }) : execution.cleanupCompletion();
-          children.put(child.pid(), restored);
+          var childIo = foregroundChild ? vts.processIo(terminal, child.pid())
+              : ProcessIo.background(output.out(), output.err());
+          var launch = nested && EspressoRuntimeProvider.JAVASCRIPT_SHELL_ENTRY.equals(request.argv().get(0))
+              ? provider.prepareJavaScriptSystem(
+                  JavaScriptRuntime.Role.SHELL,
+                  request,
+                  request.classpath().get(0))
+              : scriptLaunch;
+          var execution = provider.start(child, launch == null ? profile : null, childIo, childApi, launch);
+          var completion = execution.cleanupCompletion();
+          if (foregroundChild) {
+            completion = completion.whenComplete((unused, failure) -> {
+              if (failure == null) restoreForeground(child.pid());
+            });
+          }
+          children.put(child.pid(), completion);
           return child.pid();
-        } catch (RuntimeException failure) {
-          if (foreground) restoreForeground(child.pid());
+        } catch (RuntimeException | Error failure) {
+          if (script || foregroundAttached) {
+            try {
+              vts.releaseProcessIo(terminal, child.pid());
+              if (vts.foreground(terminal) == child.pid())
+                vts.foregroundCompleted(terminal, child.pid());
+            } catch (RuntimeException restoreFailure) {
+              if (!(restoreFailure instanceof KernelException k && k.code() == ErrorCode.RESOURCE_CLOSED))
+                failure.addSuppressed(restoreFailure);
+            }
+          }
           if (!child.state().terminal()) {
             child.requestStop();
-            child.confirm(ProcessOutcome.failed(ErrorCode.START_FAILED, "Managed start failed"));
+            String target = script ? "Managed " + language : "Managed";
+            child.confirm(ProcessOutcome.failed(ErrorCode.START_FAILED, target + " start failed"));
           }
           throw failure;
         }
@@ -464,51 +502,20 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
     }
   }
 
-  private long spawnPython(LaunchRequest request) {
+  private EspressoRuntimeProvider.ScriptLaunch prepareScriptLaunch(
+      LaunchRequest request, boolean python, String language) {
     if (!shellCaller || terminal < 0 || vts.foreground(terminal) != caller
         || vts.closing(terminal))
-      throw denied("Python launch requires the running foreground shell");
+      throw denied(language + " launch requires the running foreground shell");
     if (!request.classpath().isEmpty()
         || !request.runtimeId().equals(table.inspect(caller).request().runtimeId()))
-      throw new KernelException(ErrorCode.CONFIG_ERROR, "Python takes no Java runtime or classpath");
-    var launch = provider.preparePython(request,
-        pid -> vts.pushForegroundFromShell(terminal, caller, pid),
-        pid -> {
-          try { vts.interruptCommandInput(terminal, pid); }
-          catch (IOException | KernelException gone) { /* terminal closed during dispatch */ }
-        }, pid -> vts.clearCommandInterrupt(terminal, pid));
-    var normalized = new LaunchRequest(EspressoRuntimeProvider.PYTHON_ENTRY, request.argv(),
-        request.cwd(), request.environment(), List.of(), request.stdoutPath(), request.stdoutAppend(),
-        request.stderrPath(), request.stderrAppend());
-    synchronized (table) {
-      processAuthorized();
-      if (vts.foreground(terminal) != caller || vts.closing(terminal))
-        throw denied("Python launch requires the running foreground shell");
-      var child = table.spawn(caller, normalized);
-      try {
-        var childApi = new JvkProcessApi(table, provider, profiles, vts, terminal, child.pid(), false);
-        var execution = provider.startPython(child, vts.processIo(terminal, child.pid()), childApi,
-            launch);
-        children.put(child.pid(), execution.cleanupCompletion().whenComplete((unused, failure) -> {
-          if (failure == null) restoreForeground(child.pid());
-        }));
-        return child.pid();
-      } catch (RuntimeException | Error failure) {
-        try {
-          vts.releaseProcessIo(terminal, child.pid());
-          if (vts.foreground(terminal) == child.pid())
-            vts.foregroundCompleted(terminal, child.pid());
-        } catch (RuntimeException restoreFailure) {
-          if (!(restoreFailure instanceof KernelException k && k.code() == ErrorCode.RESOURCE_CLOSED))
-            failure.addSuppressed(restoreFailure);
-        }
-        if (!child.state().terminal()) {
-          child.requestStop();
-          child.confirm(ProcessOutcome.failed(ErrorCode.START_FAILED, "Managed Python start failed"));
-        }
-        throw failure;
-      }
-    }
+      throw new KernelException(ErrorCode.CONFIG_ERROR, language + " takes no Java runtime or classpath");
+    LongConsumer foreground = pid -> vts.pushForegroundFromShell(terminal, caller, pid);
+    if (!python) return provider.prepareJavaScript(request, foreground);
+    return provider.preparePython(request, foreground, pid -> {
+      try { vts.interruptCommandInput(terminal, pid); }
+      catch (IOException | KernelException gone) { /* terminal closed during dispatch */ }
+    }, pid -> vts.clearCommandInterrupt(terminal, pid));
   }
 
   private void restoreForeground(long pid) {

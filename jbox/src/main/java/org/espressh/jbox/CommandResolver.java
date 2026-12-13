@@ -36,6 +36,7 @@ final class CommandResolver {
     }
     private static final String JAVA_HOME_OPTION="--java.JavaHome=";
     private static final String PYTHON_ENTRY=":python";
+    private static final String JAVASCRIPT_ENTRY=":js";
     private static final Set<String> BUILTINS=Set.of("cd","set","export","alias","exit","kill");
     public Command resolve(String line,ShellState shell) {
         var invocation=ShellWords.invocation(line);
@@ -47,6 +48,8 @@ final class CommandResolver {
             if(invocation.redirected()&&launch.argv.length==1)
                 throw unavailable("The Python REPL does not support output redirection");
         }
+        if(JAVASCRIPT_ENTRY.equals(command.entry())&&invocation.background())
+            throw unavailable("JavaScript commands require the foreground");
         if(invocation.redirected()) {
             if(launch==null)throw unavailable("Builtin output redirection is not supported");
             launch=new LaunchRequestDto(launch.runtimeId,launch.argv,launch.cwd,launch.environmentKeys,launch.environmentValues,
@@ -106,6 +109,10 @@ final class CommandResolver {
         if(BUILTINS.contains(w.get(0)))return new Command(w.get(0),null,w);
         String runtime=shell.runtimeId();
         if(w.get(0).equals("python"))return python(runtime,w,shell);
+        if(w.get(0).equals("js")) {
+            w.set(0,JAVASCRIPT_ENTRY);
+            return managed(runtime,w,shell,List.of());
+        }
         boolean explicitRuntime=false;
         if(w.get(0).equals("runat")) {
             if(w.size()==2&&w.get(1).equals("--list"))return new Command("runat --list",null,w);
@@ -116,6 +123,7 @@ final class CommandResolver {
             if(javaForm)w.remove(0);
             if(w.isEmpty())throw unavailable("Missing Java entry");
             if(!javaForm&&w.get(0).equals("python"))throw config("Python does not support runat");
+            if(!javaForm&&w.get(0).equals("js"))throw config("JavaScript does not support runat");
             validateRunatEntry(w);
             // Preserve the existing provider-owned grammar when java is omitted.
             if(!javaForm) {
@@ -146,6 +154,7 @@ final class CommandResolver {
             } else break;
         }
         if(w.isEmpty())throw unavailable("Missing Java entry");
+        if(w.get(0).equals(JAVASCRIPT_ENTRY))throw unavailable("Use the managed js command");
         if(w.get(0).equals(PYTHON_ENTRY))throw unavailable("Use the managed python command");
         if(javaForm&&w.get(0).equals("-version")) {
             if(w.size()!=1)throw config("-version does not accept an application entry or arguments");
@@ -193,6 +202,7 @@ final class CommandResolver {
             if(option.startsWith(JAVA_HOME_OPTION)||option.equals("--java.JavaHome"))
                 throw config("runat and JavaHome cannot select a runtime in the same invocation");
             if((option.equals("-cp")||option.equals("-classpath"))&&index+1<w.size()){index+=2;continue;}
+            if(option.equals(JAVASCRIPT_ENTRY))throw unavailable("Use the managed js command");
             if(option.equals(PYTHON_ENTRY))throw unavailable("Use the managed python command");
             return;
         }

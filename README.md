@@ -160,6 +160,33 @@ Native extensions, `pip`, venv creation, and `subprocess` launch remain outside
 this release's Python scope. The default `mvn package` and
 `java -jar runtime/target/espressh.jar` entry remain the Java-only distribution.
 
+## Optional JavaScript runtime
+
+Build the GraalJS distribution and launch the shell:
+
+```sh
+mvn -Pjs clean package
+java -jar dist/target/espressh/espressh.jar
+```
+
+Use `-Pall` to include JavaScript and Python. Keep the distribution JAR and
+its sibling `lib/` directory together. From `esh`:
+
+```text
+esh> js -e 'print("hello")' > hello.txt
+esh> js script.js first second
+```
+
+Each command runs in a foreground JVP with its own GraalJS Context. Script
+arguments are available as `arguments`. Ctrl-C cancels the foreground JVP.
+JavaScript runs without Host class access, native access, subprocess creation,
+or guest filesystem access. The shell resolves the entry file from its working
+directory and can redirect standard output and error. Interactive REPL and
+background execution are outside this release's JavaScript scope.
+
+Train a separate Leyden cache with this distribution and the same `lib/`
+contents used at startup.
+
 ## Docker
 
 The [Dockerfile](Dockerfile) uses `ghcr.io/graalvm/jdk-community:25i5-25.0.5.0.3-ol9` for both stages through `GRAALVM_IMAGE`. By default the build stage runs `mvn -B -ntp package` for the Java-only image. Pass `MAVEN_PROFILES` to include optional runtimes in `/opt/espressh/lib/` while keeping the same `java -jar /opt/espressh/espressh.jar` entry point.
