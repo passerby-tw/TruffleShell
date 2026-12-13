@@ -121,6 +121,9 @@ function displayRuntimes() {
   const info = sys.runtimeList();
   let out = `Host Java: ${info.hostVersion} (${info.hostJavaHome})\n`;
   out += `Espresso: ${info.espressoVersion}\n`;
+  if (info.languages) {
+    out += `Languages: ${Array.from(info.languages).join(", ")}\n`;
+  }
   out += `Parser: ${parserBackend}\n`;
   const list = Array.from(info.runtimes);
   for (const rt of list) {
@@ -362,6 +365,11 @@ function resolveManagedCommand(words, cmd, isAsync) {
     return buildRequest(shellRuntime, [":js", ...words.slice(1)], [], cmd);
   }
 
+  if (first === "wasm") {
+    if (isAsync) throw unavailableError("WebAssembly commands require the foreground");
+    return buildRequest(shellRuntime, [":wasm", ...words.slice(1)], [], cmd);
+  }
+
   if (first === "python") {
     if (isAsync) throw unavailableError("Python commands require the foreground");
     if (cmd.redirected && words.length === 1) {
@@ -394,11 +402,18 @@ function resolveManagedCommand(words, cmd, isAsync) {
     if (w.length < 3) throw unavailableError("runat requires runtime and command");
     runtime = w[1];
     w = w.slice(2);
+    if (runtime === "wasm" || runtime === "wasm-wasi") {
+      if (isAsync) throw unavailableError("WebAssembly commands require the foreground");
+      if (w[0] === "wasm") w = w.slice(1);
+      if (w.length === 0) throw unavailableError("Missing WebAssembly module path");
+      return buildRequest(shellRuntime, [":wasm", ...w], [], cmd);
+    }
     const javaForm = w[0] === "java";
     if (javaForm) w = w.slice(1);
     if (w.length === 0) throw unavailableError("Missing Java entry");
     if (!javaForm && w[0] === "python") throw configError("Python does not support runat");
     if (!javaForm && w[0] === "js") throw configError("JavaScript does not support runat");
+    if (!javaForm && w[0] === "wasm") throw configError("Use runat wasm-wasi <module.wasm> ...");
     for (let i = 0; i < w.length; ) {
       const opt = w[i];
       if (opt.startsWith(JAVA_HOME_OPTION) || opt === "--java.JavaHome") {
@@ -410,6 +425,7 @@ function resolveManagedCommand(words, cmd, isAsync) {
       }
       if (opt === ":js") throw unavailableError("Use the managed js command");
       if (opt === ":python") throw unavailableError("Use the managed python command");
+      if (opt === ":wasm") throw unavailableError("Use the managed wasm command");
       break;
     }
     w = ["java", ...w];
@@ -450,6 +466,7 @@ function resolveManagedCommand(words, cmd, isAsync) {
   if (w.length === 0) throw unavailableError("Missing Java entry");
   if (w[0] === ":js") throw unavailableError("Use the managed js command");
   if (w[0] === ":python") throw unavailableError("Use the managed python command");
+  if (w[0] === ":wasm") throw unavailableError("Use the managed wasm command");
 
   let argv;
   if (w[0] === "-version") {

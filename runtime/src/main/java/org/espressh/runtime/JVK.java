@@ -454,6 +454,10 @@ public final class JVK implements AutoCloseable {
     return provider.engineVersion();
   }
 
+  List<String> installedLanguages() {
+    return provider.installedLanguages();
+  }
+
   private JvkProcessApi bind(long caller, long terminal, boolean allowed) {
     return new JvkProcessApi(
         processes, provider, runtimes::forLaunch, terminals, terminal, caller, allowed).forTerminals(this);

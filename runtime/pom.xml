@@ -100,7 +100,7 @@
                   <mainClass>org.espressh.runtime.Espressh</mainClass>
                   <manifestEntries>
                     <Multi-Release>true</Multi-Release>
-                    <Class-Path>lib/js-language-${graalvm.version}.jar lib/python-language-${graalvm.version}.jar lib/python-resources-${graalvm.version}.jar lib/icu4j-${graalvm.version}.jar lib/regex-${graalvm.version}.jar lib/xz-${graalvm.version}.jar lib/profiler-tool-${graalvm.version}.jar</Class-Path>
+                    <Class-Path>lib/js-language-${graalvm.version}.jar lib/wasm-language-${graalvm.version}.jar lib/python-language-${graalvm.version}.jar lib/python-resources-${graalvm.version}.jar lib/icu4j-${graalvm.version}.jar lib/regex-${graalvm.version}.jar lib/xz-${graalvm.version}.jar lib/profiler-tool-${graalvm.version}.jar</Class-Path>
                   </manifestEntries>
                 </transformer>
               </transformers>

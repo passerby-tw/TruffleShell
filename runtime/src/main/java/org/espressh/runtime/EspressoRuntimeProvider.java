@@ -26,6 +26,7 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
   private Engine engine;
   private Engine pythonEngine;
   private final JavaScriptRuntime javascriptRuntime = new JavaScriptRuntime();
+  private final WasmRuntime wasmRuntime = new WasmRuntime();
 
   synchronized Engine javaEngine() {
     if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
@@ -36,7 +37,26 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
   synchronized String engineVersion() {
     if (engine != null) return engine.getVersion();
     Engine jsEngine = javascriptRuntime.engineIfInitialized();
-    return jsEngine != null ? jsEngine.getVersion() + " (lazy)" : "lazy";
+    if (jsEngine != null) return jsEngine.getVersion() + " (lazy)";
+    Engine wasmEngine = wasmRuntime.engineIfInitialized();
+    return wasmEngine != null ? wasmEngine.getVersion() + " (lazy)" : "lazy";
+  }
+
+  List<String> installedLanguages() {
+    try (Engine probe =
+        Engine.newBuilder()
+            .useSystemProperties(false)
+            .option("engine.WarnInterpreterOnly", "false")
+            .build()) {
+      var available = probe.getLanguages().keySet();
+      List<String> supported = new ArrayList<>();
+      for (String id : List.of("java", "js", "wasm", "python")) {
+        if (available.contains(id)) supported.add(id);
+      }
+      return List.copyOf(supported);
+    } catch (RuntimeException | LinkageError unavailable) {
+      return List.of("java");
+    }
   }
 
   private static Engine newEngine() {
@@ -149,32 +169,40 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
 
   static final String PYTHON_ENTRY = ":python";
   static final String JAVASCRIPT_ENTRY = ":js";
+  static final String WASM_ENTRY = WasmRuntime.ENTRY;
   static final String JAVASCRIPT_INIT_ENTRY = JavaScriptRuntime.INIT_ENTRY;
   static final String JAVASCRIPT_SHELL_ENTRY = JavaScriptRuntime.SHELL_ENTRY;
 
-  sealed interface ScriptLaunch permits PythonLaunch, JavaScriptLaunch {
+  sealed interface ScriptLaunch permits PythonLaunch, RuntimeLaunch {
     java.util.function.LongConsumer attachForeground();
   }
 
-  record JavaScriptLaunch(JvpRuntime.Launch launch) implements ScriptLaunch {
+  record RuntimeLaunch(JvpRuntime.Launch launch) implements ScriptLaunch {
     @Override
     public java.util.function.LongConsumer attachForeground() {
       return launch.attachForeground();
     }
   }
 
-  synchronized JavaScriptLaunch prepareJavaScript(LaunchRequest request,
+  synchronized RuntimeLaunch prepareJavaScript(LaunchRequest request,
       java.util.function.LongConsumer attachForeground) {
     if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
     var invocation = JavaScriptRuntime.parse(request);
-    return new JavaScriptLaunch(javascriptRuntime.prepare(invocation, attachForeground));
+    return new RuntimeLaunch(javascriptRuntime.prepare(invocation, attachForeground));
   }
 
-  synchronized JavaScriptLaunch prepareJavaScriptSystem(
+  synchronized RuntimeLaunch prepareJavaScriptSystem(
       JavaScriptRuntime.Role role, LaunchRequest request, Path bootArtifact) {
     if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
     var invocation = JavaScriptRuntime.systemInvocation(role, request, bootArtifact);
-    return new JavaScriptLaunch(javascriptRuntime.prepare(invocation, null));
+    return new RuntimeLaunch(javascriptRuntime.prepare(invocation, null));
+  }
+
+  synchronized RuntimeLaunch prepareWasm(LaunchRequest request,
+      java.util.function.LongConsumer attachForeground) {
+    if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
+    var invocation = WasmRuntime.parse(request);
+    return new RuntimeLaunch(wasmRuntime.prepare(invocation, attachForeground));
   }
 
   record PythonLaunch(Engine engine, PythonRuntime.Invocation invocation,
@@ -392,8 +420,8 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
     }
 
     Runnable runtimeInterrupt() {
-      if (script instanceof JavaScriptLaunch javascript) {
-        return javascript.launch().interruptHook();
+      if (script instanceof RuntimeLaunch runtimeLaunch) {
+        return runtimeLaunch.launch().interruptHook();
       }
       return pythonInterrupt();
     }
@@ -612,9 +640,9 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
           throw new KernelException(ErrorCode.START_FAILED,
               "Cannot open redirected output: " + failure.getMessage(), failure);
         }
-        if (script instanceof JavaScriptLaunch javascript) {
+        if (script instanceof RuntimeLaunch runtimeLaunch) {
           timing.begin(CONTEXT_BUILD);
-          created = javascript.launch().create(process, io, sys);
+          created = runtimeLaunch.launch().create(process, io, sys);
           synchronized (this) {
             context = created;
             if (stop) throw new StoppedBeforeEntry();
@@ -623,7 +651,7 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
             ready.complete(null);
           }
           timing.begin(MAIN);
-          int exitCode = javascript.launch().run(created, process, io, sys);
+          int exitCode = runtimeLaunch.launch().run(created, process, io, sys);
           result = ProcessOutcome.exited(exitCode);
           return;
         }
@@ -917,7 +945,11 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
     for (Execution execution : active) execution.cleanupCompletion().join();
     try {
       try {
-        javascriptRuntime.close();
+        try {
+          javascriptRuntime.close();
+        } finally {
+          wasmRuntime.close();
+        }
       } finally {
         if (pythonEngine != null) pythonEngine.close();
       }

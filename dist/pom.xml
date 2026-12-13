@@ -126,11 +126,68 @@
       </build>
     </profile>
     <profile>
+      <id>wasm</id>
+      <dependencies>
+        <dependency>
+          <groupId>org.graalvm.wasm</groupId>
+          <artifactId>wasm-language</artifactId>
+          <version>${graalvm.version}</version>
+          <scope>runtime</scope>
+        </dependency>
+      </dependencies>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-dependency-plugin</artifactId>
+            <version>3.8.1</version>
+            <executions>
+              <execution>
+                <id>copy-espressh</id>
+                <phase>package</phase>
+                <goals><goal>copy</goal></goals>
+                <configuration>
+                  <artifactItems>
+                    <artifactItem>
+                      <groupId>org.espressh</groupId>
+                      <artifactId>espressh-runtime</artifactId>
+                      <version>${project.version}</version>
+                      <outputDirectory>${espressh.distribution}</outputDirectory>
+                      <destFileName>truffleshell.jar</destFileName>
+                      <overWrite>true</overWrite>
+                    </artifactItem>
+                  </artifactItems>
+                </configuration>
+              </execution>
+              <execution>
+                <id>copy-wasm-runtime</id>
+                <phase>package</phase>
+                <goals><goal>copy-dependencies</goal></goals>
+                <configuration>
+                  <!-- The runtime JAR already provides the shared Graal stack and Espresso. -->
+                  <includeArtifactIds>wasm-language</includeArtifactIds>
+                  <includeTypes>jar</includeTypes>
+                  <includeScope>runtime</includeScope>
+                  <outputDirectory>${espressh.distribution}/lib</outputDirectory>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+    <profile>
       <id>all</id>
       <dependencies>
         <dependency>
           <groupId>org.graalvm.js</groupId>
           <artifactId>js-language</artifactId>
+          <version>${graalvm.version}</version>
+          <scope>runtime</scope>
+        </dependency>
+        <dependency>
+          <groupId>org.graalvm.wasm</groupId>
+          <artifactId>wasm-language</artifactId>
           <version>${graalvm.version}</version>
           <scope>runtime</scope>
         </dependency>
@@ -172,7 +229,7 @@
                 <goals><goal>copy-dependencies</goal></goals>
                 <configuration>
                   <!-- The runtime JAR already provides the shared Graal stack and Espresso. -->
-                  <includeArtifactIds>js-language,python-language,python-resources,regex,icu4j,xz,profiler-tool</includeArtifactIds>
+                  <includeArtifactIds>js-language,wasm-language,python-language,python-resources,regex,icu4j,xz,profiler-tool</includeArtifactIds>
                   <includeTypes>jar</includeTypes>
                   <includeScope>runtime</includeScope>
                   <outputDirectory>${espressh.distribution}/lib</outputDirectory>
