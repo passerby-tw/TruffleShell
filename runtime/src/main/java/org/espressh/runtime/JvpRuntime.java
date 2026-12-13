@@ -7,7 +7,10 @@ import org.espressh.core.ProcessRecord;
 import org.graalvm.polyglot.Context;
 import org.graalvm.polyglot.Engine;
 
-/** Internal SPI for managed guest runtimes sharing JVK lifecycle, IO, and cleanup. */
+/**
+ * Host-internal SPI for managed guest runtimes sharing JVK lifecycle, IO, interruption, and
+ * cleanup ({@code prepare -> create/run -> interrupt -> close}).
+ */
 interface JvpRuntime extends AutoCloseable {
   String id();
 
@@ -20,6 +23,11 @@ interface JvpRuntime extends AutoCloseable {
     Context create(ProcessRecord process, ProcessIo io, Object sys);
 
     int run(Context context, ProcessRecord process, ProcessIo io, Object sys) throws IOException;
+
+    /** Optional cooperative interrupt hook; null delegates to JVK's default stop/cancellation. */
+    default Runnable interruptHook() {
+      return null;
+    }
   }
 
   @Override

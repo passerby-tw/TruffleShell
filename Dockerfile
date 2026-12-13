@@ -18,23 +18,23 @@ COPY dist/ ./dist/
 RUN if [ -n "${MAVEN_PROFILES}" ]; then \
       mvn -B -ntp -P"${MAVEN_PROFILES}" package \
       && mkdir -p /out \
-      && cp -a dist/target/espressh/. /out/; \
+      && cp -a dist/target/truffleshell/. /out/; \
     else \
       mvn -B -ntp package \
       && mkdir -p /out \
-      && cp runtime/target/espressh.jar /out/espressh.jar; \
+      && cp runtime/target/truffleshell.jar /out/truffleshell.jar; \
     fi
 
 FROM ${GRAALVM_IMAGE} AS runtime
 
-RUN useradd --create-home --uid 1000 --user-group espressh \
-    && mkdir -p /opt/espressh /workspace \
-    && chown espressh:espressh /workspace
+RUN useradd --create-home --uid 1000 --user-group truffleshell \
+    && mkdir -p /opt/truffleshell /workspace \
+    && chown truffleshell:truffleshell /workspace
 
-COPY --from=build /out/ /opt/espressh/
-COPY LICENSE /opt/espressh/LICENSE
+COPY --from=build /out/ /opt/truffleshell/
+COPY LICENSE /opt/truffleshell/LICENSE
 
-ENV HOME=/home/espressh
-USER espressh
+ENV HOME=/home/truffleshell
+USER truffleshell
 WORKDIR /workspace
-ENTRYPOINT ["java", "-jar", "/opt/espressh/espressh.jar"]
+ENTRYPOINT ["java", "-jar", "/opt/truffleshell/truffleshell.jar"]

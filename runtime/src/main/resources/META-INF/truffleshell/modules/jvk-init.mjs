@@ -1,4 +1,6 @@
-const bridge = globalThis.__jvk_bootstrap_once();
+import { __get } from "jvk:_bootstrap";
+
+const bridge = __get();
 
 export const readBootResource = (logicalName) => bridge.readBootResource(logicalName);
 export const initialCwd = () => bridge.initialCwd();

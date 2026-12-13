@@ -179,7 +179,7 @@ public final class JVK implements AutoCloseable {
       long parent, LaunchRequest request,
       java.util.function.LongFunction<VirtualTerminalService.Terminal> attach) {
     synchronized (processes) {
-      boolean jsShell = EspressoRuntimeProvider.JAVASCRIPT_SHELL_ENTRY.equals(request.argv().get(0));
+      boolean jsShell = JavaScriptRuntime.isShellEntry(request.argv().get(0));
       var jsLaunch = jsShell
           ? provider.prepareJavaScriptSystem(
               JavaScriptRuntime.Role.SHELL,
@@ -314,7 +314,7 @@ public final class JVK implements AutoCloseable {
           || !shell.cwd().equals(request.cwd())
           || !shell.environment().equals(request.environment())
           || !provider.sameBootClasspath(request.classpath(), shell.classpath())
-          || !shell.argv().get(0).endsWith(":esh")) {
+          || !(shell.argv().get(0).endsWith(":tsh") || shell.argv().get(0).endsWith(":esh"))) {
         throw new KernelException(ErrorCode.CONFIG_ERROR, "Boot shell snapshot mismatch");
       }
       initialCreationAttempted = true;
@@ -463,8 +463,8 @@ public final class JVK implements AutoCloseable {
     // Called under VTS: only concurrent-map/volatile identity reads, never ProcessTable or Guest code.
     var execution = executions.get(pid);
     if (execution == null) return () -> {};
-    Runnable pythonInterrupt = execution.pythonInterrupt();
-    if (pythonInterrupt != null) return () -> controls.execute(pythonInterrupt);
+    Runnable runtimeInterrupt = execution.runtimeInterrupt();
+    if (runtimeInterrupt != null) return () -> controls.execute(runtimeInterrupt);
     boolean shell = execution.shellCaller();
     if (!shell) {
       Runnable commandInterrupt = execution.appletInterrupt(() -> {

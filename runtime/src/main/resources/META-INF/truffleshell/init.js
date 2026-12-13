@@ -29,7 +29,7 @@ const cp = Array.from(bootClasspath());
 
 createTerminal({
   runtimeId: "host",
-  argv: ["js:esh"],
+  argv: ["js:tsh"],
   cwd: initialCwd(),
   environmentKeys: envKeys,
   environmentValues: envValues,

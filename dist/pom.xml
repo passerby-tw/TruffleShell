@@ -11,7 +11,7 @@
   <artifactId>espressh-dist</artifactId>
   <packaging>pom</packaging>
   <properties>
-    <espressh.distribution>${project.build.directory}/espressh</espressh.distribution>
+    <espressh.distribution>${project.build.directory}/truffleshell</espressh.distribution>
   </properties>
   <dependencies>
     <dependency>
@@ -51,7 +51,7 @@
                       <artifactId>espressh-runtime</artifactId>
                       <version>${project.version}</version>
                       <outputDirectory>${espressh.distribution}</outputDirectory>
-                      <destFileName>espressh.jar</destFileName>
+                      <destFileName>truffleshell.jar</destFileName>
                       <overWrite>true</overWrite>
                     </artifactItem>
                   </artifactItems>
@@ -102,7 +102,7 @@
                       <artifactId>espressh-runtime</artifactId>
                       <version>${project.version}</version>
                       <outputDirectory>${espressh.distribution}</outputDirectory>
-                      <destFileName>espressh.jar</destFileName>
+                      <destFileName>truffleshell.jar</destFileName>
                       <overWrite>true</overWrite>
                     </artifactItem>
                   </artifactItems>
@@ -160,7 +160,7 @@
                       <artifactId>espressh-runtime</artifactId>
                       <version>${project.version}</version>
                       <outputDirectory>${espressh.distribution}</outputDirectory>
-                      <destFileName>espressh.jar</destFileName>
+                      <destFileName>truffleshell.jar</destFileName>
                       <overWrite>true</overWrite>
                     </artifactItem>
                   </artifactItems>

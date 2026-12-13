@@ -18,13 +18,16 @@ import java.util.Set;
 import org.graalvm.polyglot.io.FileSystem;
 
 /**
- * Strictly read-only Truffle FileSystem that exposes only whitelisted virtual ESM module URIs
- * (e.g., jvk:init, jvk:shell, node:path). Every non-whitelisted URI or filesystem path string is
- * unconditionally denied.
+ * Strictly read-only per-Context Truffle FileSystem exposing only whitelisted virtual ESM module
+ * URIs (e.g., {@code jvk:init}, {@code jvk:shell}, {@code tsh:parser}, {@code node:path}). The
+ * internal {@code jvk:_bootstrap} URI is readable only during Host bootstrap closure injection and
+ * is permanently sealed before guest entry executes (Invariant I-12).
  */
 final class JvkModuleFileSystem implements FileSystem {
+  static final String BOOTSTRAP_SPEC = "jvk:_bootstrap";
   private static final String VIRTUAL_PREFIX = "/__jvk_mod__/";
   private final Map<String, byte[]> modules;
+  private volatile boolean bootstrapSealed;
 
   JvkModuleFileSystem(Map<String, String> modules) {
     Map<String, byte[]> copy = new HashMap<>();
@@ -32,12 +35,21 @@ final class JvkModuleFileSystem implements FileSystem {
     this.modules = Map.copyOf(copy);
   }
 
+  void sealBootstrap() {
+    bootstrapSealed = true;
+  }
+
+  private boolean allowed(String spec) {
+    if (!modules.containsKey(spec)) return false;
+    return !bootstrapSealed || !BOOTSTRAP_SPEC.equals(spec);
+  }
+
   private String keyFor(Path path) {
     if (path == null) return null;
     String raw = path.toString();
     if (!raw.startsWith(VIRTUAL_PREFIX)) return null;
     String spec = raw.substring(VIRTUAL_PREFIX.length());
-    return modules.containsKey(spec) ? spec : null;
+    return allowed(spec) ? spec : null;
   }
 
   @Override
@@ -45,9 +57,9 @@ final class JvkModuleFileSystem implements FileSystem {
     if (uri != null) {
       String scheme = uri.getScheme();
       String part = uri.getSchemeSpecificPart();
-      if (("jvk".equals(scheme) || "node".equals(scheme)) && part != null) {
+      if (("jvk".equals(scheme) || "node".equals(scheme) || "tsh".equals(scheme)) && part != null) {
         String spec = scheme + ":" + part;
-        if (modules.containsKey(spec)) return Path.of(VIRTUAL_PREFIX + spec);
+        if (allowed(spec)) return Path.of(VIRTUAL_PREFIX + spec);
       }
     }
     throw new SecurityException("Blocked module URI: " + uri);
@@ -92,8 +104,7 @@ final class JvkModuleFileSystem implements FileSystem {
         throw new SecurityException("Write denied for virtual module: " + key);
       }
     }
-    byte[] data = modules.get(key);
-    return new ReadOnlyByteChannel(data);
+    return new ReadOnlyByteChannel(modules.get(key));
   }
 
   @Override

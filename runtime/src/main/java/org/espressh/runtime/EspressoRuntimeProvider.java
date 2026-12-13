@@ -33,8 +33,10 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
     return engine;
   }
 
-  String engineVersion() {
-    return javaEngine().getVersion();
+  synchronized String engineVersion() {
+    if (engine != null) return engine.getVersion();
+    Engine jsEngine = javascriptRuntime.engineIfInitialized();
+    return jsEngine != null ? jsEngine.getVersion() + " (lazy)" : "lazy";
   }
 
   private static Engine newEngine() {
@@ -348,7 +350,7 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
       if (!accepting || stop || process.state().terminal())
         throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Applet worker is stopped");
       List<String> snapshot = List.copyOf(arguments);
-      if (snapshot.isEmpty() || List.of("init", "esh", "shutdown").contains(snapshot.get(0)))
+      if (snapshot.isEmpty() || List.of("init", "esh", "tsh", "shutdown").contains(snapshot.get(0)))
         throw new KernelException(ErrorCode.COMMAND_NOT_AVAILABLE, "Not a worker applet target");
       var command =
           new AppletCommand(
@@ -387,6 +389,13 @@ public final class EspressoRuntimeProvider implements AutoCloseable {
           }
         }
       };
+    }
+
+    Runnable runtimeInterrupt() {
+      if (script instanceof JavaScriptLaunch javascript) {
+        return javascript.launch().interruptHook();
+      }
+      return pythonInterrupt();
     }
 
     Runnable pythonInterrupt() {

@@ -12,7 +12,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongConsumer;
 import org.espressh.core.BootResources;
 import org.espressh.core.ErrorCode;
@@ -31,44 +30,70 @@ import org.graalvm.polyglot.proxy.ProxyArray;
 import org.graalvm.polyglot.proxy.ProxyExecutable;
 import org.graalvm.polyglot.proxy.ProxyObject;
 
+/**
+ * Lightweight pure ECMAScript runtime ({@code jvk-js}) implementing {@link JvpRuntime}. Hosts PID 1
+ * {@code js:init}, PID 2 {@code js:tsh} (and compatible {@code js:esh}), plus isolated foreground
+ * {@code js} scripts. System roles use zero-global closure injection (Invariant I-12) over a
+ * per-Context sealed {@link JvkModuleFileSystem}.
+ */
 final class JavaScriptRuntime implements JvpRuntime {
   static final String JS = "js";
   static final String INIT_ENTRY = "js:init";
-  static final String SHELL_ENTRY = "js:esh";
-  static final String INIT_RESOURCE = "META-INF/espressh/init.js";
-  static final String SHELL_RESOURCE = "META-INF/espressh/esh.js";
-  private static final String JVK_INIT_MODULE = "META-INF/espressh/modules/jvk-init.mjs";
-  private static final String JVK_SHELL_MODULE = "META-INF/espressh/modules/jvk-shell.mjs";
-  private static final String NODE_PATH_MODULE = "META-INF/espressh/modules/node-path.mjs";
-  private static final String BOOTSTRAP_KEY = "__jvk_bootstrap_once";
+  static final String SHELL_ENTRY = "js:tsh";
+  static final String LEGACY_SHELL_ENTRY = "js:esh";
+  static final String INIT_RESOURCE = "META-INF/truffleshell/init.js";
+  static final String SHELL_RESOURCE = "META-INF/truffleshell/tsh.js";
+  private static final String JVK_BOOTSTRAP_MODULE =
+      "META-INF/truffleshell/modules/jvk-bootstrap.mjs";
+  private static final String JVK_INIT_MODULE = "META-INF/truffleshell/modules/jvk-init.mjs";
+  private static final String JVK_SHELL_MODULE = "META-INF/truffleshell/modules/jvk-shell.mjs";
+  private static final String NODE_PATH_MODULE = "META-INF/truffleshell/modules/node-path.mjs";
+  private static final String TSH_PARSER_MODULE = "META-INF/truffleshell/modules/tsh-parser.mjs";
 
+  private static final Source BIND_BRIDGE_SOURCE =
+      Source.newBuilder(
+              JS,
+              "import { __bind } from 'jvk:_bootstrap'; export default __bind;",
+              "jvk-bind.mjs")
+          .mimeType("application/javascript+module")
+          .internal(true)
+          .buildLiteral();
   private static final Source PREIMPORT_INIT =
-      Source.newBuilder(JS, "import 'jvk:init';", "jvk-bootstrap-init.mjs")
+      Source.newBuilder(JS, "import 'jvk:init';", "jvk-preload-init.mjs")
           .mimeType("application/javascript+module")
           .internal(true)
           .buildLiteral();
   private static final Source PREIMPORT_SHELL =
-      Source.newBuilder(JS, "import 'jvk:shell';", "jvk-bootstrap-shell.mjs")
+      Source.newBuilder(JS, "import 'jvk:shell';", "jvk-preload-shell.mjs")
           .mimeType("application/javascript+module")
           .internal(true)
           .buildLiteral();
 
+  private static final String JVK_BOOTSTRAP_SOURCE = loadResource(JVK_BOOTSTRAP_MODULE);
   private static final String JVK_INIT_SOURCE = loadResource(JVK_INIT_MODULE);
   private static final String JVK_SHELL_SOURCE = loadResource(JVK_SHELL_MODULE);
   private static final String NODE_PATH_SOURCE = loadResource(NODE_PATH_MODULE);
+  private static final String TSH_PARSER_SOURCE = loadResource(TSH_PARSER_MODULE);
   private static final Source INIT_SOURCE =
-      Source.newBuilder(JS, loadResource(INIT_RESOURCE), "jar:espressh/init.js")
+      Source.newBuilder(JS, loadResource(INIT_RESOURCE), "jar:truffleshell/init.js")
           .mimeType("application/javascript+module")
           .buildLiteral();
   private static final Source SHELL_SOURCE =
-      Source.newBuilder(JS, loadResource(SHELL_RESOURCE), "jar:espressh/esh.js")
+      Source.newBuilder(JS, loadResource(SHELL_RESOURCE), "jar:truffleshell/tsh.js")
           .mimeType("application/javascript+module")
           .buildLiteral();
 
-  private static final JvkModuleFileSystem INIT_FS =
-      new JvkModuleFileSystem(Map.of("jvk:init", JVK_INIT_SOURCE, "node:path", NODE_PATH_SOURCE));
-  private static final JvkModuleFileSystem SHELL_FS =
-      new JvkModuleFileSystem(Map.of("jvk:shell", JVK_SHELL_SOURCE, "node:path", NODE_PATH_SOURCE));
+  private static final Map<String, String> INIT_MODULES =
+      Map.of(
+          JvkModuleFileSystem.BOOTSTRAP_SPEC, JVK_BOOTSTRAP_SOURCE,
+          "jvk:init", JVK_INIT_SOURCE,
+          "node:path", NODE_PATH_SOURCE);
+  private static final Map<String, String> SHELL_MODULES =
+      Map.of(
+          JvkModuleFileSystem.BOOTSTRAP_SPEC, JVK_BOOTSTRAP_SOURCE,
+          "jvk:shell", JVK_SHELL_SOURCE,
+          "node:path", NODE_PATH_SOURCE,
+          "tsh:parser", TSH_PARSER_SOURCE);
 
   enum Role {
     SCRIPT,
@@ -80,6 +105,26 @@ final class JavaScriptRuntime implements JvpRuntime {
 
   private Engine engine;
   private boolean closed;
+
+  static boolean isShellEntry(String entry) {
+    return SHELL_ENTRY.equals(entry) || LEGACY_SHELL_ENTRY.equals(entry);
+  }
+
+  static boolean isAvailable() {
+    try (Engine probe =
+        Engine.newBuilder()
+            .useSystemProperties(false)
+            .option("engine.WarnInterpreterOnly", "false")
+            .build()) {
+      return probe.getLanguages().containsKey(JS);
+    } catch (RuntimeException | LinkageError unavailable) {
+      return false;
+    }
+  }
+
+  synchronized Engine engineIfInitialized() {
+    return engine;
+  }
 
   @Override
   public String id() {
@@ -132,7 +177,7 @@ final class JavaScriptRuntime implements JvpRuntime {
     if (role == Role.INIT && request.argv().size() != 1)
       throw new KernelException(ErrorCode.CONFIG_ERROR, "Unsupported init arguments");
     if (role == Role.SHELL && request.argv().size() != 1)
-      throw new KernelException(ErrorCode.CONFIG_ERROR, "esh does not accept arguments");
+      throw new KernelException(ErrorCode.CONFIG_ERROR, "tsh does not accept arguments");
     return new Invocation(role, null, null, List.of(), Objects.requireNonNull(bootArtifact));
   }
 
@@ -141,7 +186,11 @@ final class JavaScriptRuntime implements JvpRuntime {
   }
 
   static Engine newEngine() {
-    var created = Engine.newBuilder().useSystemProperties(false).build();
+    var created =
+        Engine.newBuilder()
+            .useSystemProperties(false)
+            .option("engine.WarnInterpreterOnly", "false")
+            .build();
     if (created.getLanguages().containsKey(JS)) return created;
     created.close();
     throw new KernelException(
@@ -152,6 +201,7 @@ final class JavaScriptRuntime implements JvpRuntime {
     private final Engine sharedEngine;
     private final Invocation invocation;
     private final LongConsumer attachForeground;
+    private volatile JvkModuleFileSystem moduleFs;
 
     Launch(Engine sharedEngine, Invocation invocation, LongConsumer attachForeground) {
       this.sharedEngine = sharedEngine;
@@ -183,8 +233,20 @@ final class JavaScriptRuntime implements JvpRuntime {
               .err(io.err());
       switch (invocation.role()) {
         case SCRIPT -> builder.allowIO(IOAccess.NONE);
-        case INIT -> builder.allowIO(IOAccess.newBuilder().fileSystem(INIT_FS).build());
-        case SHELL -> builder.allowIO(IOAccess.newBuilder().fileSystem(SHELL_FS).build());
+        case INIT -> {
+          JvkModuleFileSystem fs = new JvkModuleFileSystem(INIT_MODULES);
+          moduleFs = fs;
+          builder
+              .option("js.esm-eval-returns-exports", "true")
+              .allowIO(IOAccess.newBuilder().fileSystem(fs).build());
+        }
+        case SHELL -> {
+          JvkModuleFileSystem fs = new JvkModuleFileSystem(SHELL_MODULES);
+          moduleFs = fs;
+          builder
+              .option("js.esm-eval-returns-exports", "true")
+              .allowIO(IOAccess.newBuilder().fileSystem(fs).build());
+        }
       }
       return builder.build();
     }
@@ -203,15 +265,22 @@ final class JavaScriptRuntime implements JvpRuntime {
         }
         case INIT -> {
           if (!(sys instanceof JvkProcessApi api))
-            throw new KernelException(ErrorCode.ACCESS_DENIED, "Init bridge requires JvkProcessApi");
-          bootstrapModule(context, PREIMPORT_INIT, initBridge(process.request(), api, invocation.bootArtifact()));
+            throw new KernelException(
+                ErrorCode.ACCESS_DENIED, "Init bridge requires JvkProcessApi");
+          bootstrapClosure(
+              context,
+              moduleFs,
+              PREIMPORT_INIT,
+              initBridge(process.request(), api, invocation.bootArtifact()));
           context.eval(INIT_SOURCE);
           yield 0;
         }
         case SHELL -> {
           if (!(sys instanceof JvkProcessApi api) || !api.shellCaller())
-            throw new KernelException(ErrorCode.ACCESS_DENIED, "Shell bridge requires shell JvkProcessApi");
-          bootstrapModule(context, PREIMPORT_SHELL, shellBridge(process.request(), io, api));
+            throw new KernelException(
+                ErrorCode.ACCESS_DENIED, "Shell bridge requires shell JvkProcessApi");
+          bootstrapClosure(
+              context, moduleFs, PREIMPORT_SHELL, shellBridge(process.request(), io, api));
           context.eval(SHELL_SOURCE);
           yield 0;
         }
@@ -219,21 +288,19 @@ final class JavaScriptRuntime implements JvpRuntime {
     }
   }
 
-  private static void bootstrapModule(Context context, Source preimport, ProxyObject bridge) {
-    AtomicBoolean consumed = new AtomicBoolean(false);
-    Value bindings = context.getBindings(JS);
-    bindings.putMember(
-        BOOTSTRAP_KEY,
-        (ProxyExecutable)
-            args -> {
-              if (!consumed.compareAndSet(false, true))
-                throw new SecurityException("Bootstrap capability already consumed");
-              return bridge;
-            });
+  /**
+   * Invariant I-12 zero-global closure injection: passes {@code bridge} directly into the private
+   * module closure via {@code bootstrapFn.execute(bridge)}, preloads the role module, and seals
+   * {@code jvk:_bootstrap} before guest entry runs. Nothing is ever attached to {@code globalThis}.
+   */
+  private static void bootstrapClosure(
+      Context context, JvkModuleFileSystem fs, Source preimport, ProxyObject bridge) {
     try {
+      Value exports = context.eval(BIND_BRIDGE_SOURCE);
+      exports.getMember("default").execute(bridge);
       context.eval(preimport);
     } finally {
-      bindings.removeMember(BOOTSTRAP_KEY);
+      if (fs != null) fs.sealBootstrap();
     }
   }
 
@@ -285,7 +352,8 @@ final class JavaScriptRuntime implements JvpRuntime {
         "writeOut",
         (ProxyExecutable)
             args -> {
-              if (args.length != 1) throw new IllegalArgumentException("writeOut expects 1 argument");
+              if (args.length != 1)
+                throw new IllegalArgumentException("writeOut expects 1 argument");
               try {
                 io.out().write(args[0].asString().getBytes(StandardCharsets.UTF_8));
                 io.out().flush();
@@ -298,7 +366,8 @@ final class JavaScriptRuntime implements JvpRuntime {
         "writeErr",
         (ProxyExecutable)
             args -> {
-              if (args.length != 1) throw new IllegalArgumentException("writeErr expects 1 argument");
+              if (args.length != 1)
+                throw new IllegalArgumentException("writeErr expects 1 argument");
               try {
                 io.err().write(args[0].asString().getBytes(StandardCharsets.UTF_8));
                 io.err().flush();
@@ -337,7 +406,10 @@ final class JavaScriptRuntime implements JvpRuntime {
                 throw new KernelException(
                     ErrorCode.CONFIG_ERROR, "resolvePath expects cwd and target");
               try {
-                return Path.of(args[0].asString()).resolve(args[1].asString()).normalize().toString();
+                return Path.of(args[0].asString())
+                    .resolve(args[1].asString())
+                    .normalize()
+                    .toString();
               } catch (InvalidPathException failure) {
                 throw new KernelException(
                     ErrorCode.CONFIG_ERROR, "Invalid path: " + args[1].asString(), failure);

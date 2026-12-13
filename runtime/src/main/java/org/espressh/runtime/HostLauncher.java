@@ -12,11 +12,16 @@ public final class HostLauncher {
     public record Prepared(BootPlan boot,Path hostJavaHome,String entryClass) {}
     public static Prepared prepare(Path runningArtifact,List<String> argv,Path cwd,Map<String,String> env) throws IOException {
         boolean packaged=false;
+        boolean jsDefault=false;
         if(Files.isRegularFile(runningArtifact))try(var jar=new JarFile(runningArtifact.toFile())) {
             packaged=jar.getJarEntry("org/espressh/jbox/JBox.class")!=null;
+            jsDefault=jar.getJarEntry(JavaScriptRuntime.INIT_RESOURCE)!=null
+                    && jar.getJarEntry(JavaScriptRuntime.SHELL_RESOURCE)!=null
+                    && JavaScriptRuntime.isAvailable();
         }
+        List<String> effectiveArgv=packaged&&argv.isEmpty()&&jsDefault?List.of(JavaScriptRuntime.INIT_ENTRY):argv;
         BootPlan boot=argv.size()>0&&argv.get(0).equals("--boot")?BootPlan.split(argv,cwd,env):
-            packaged?BootPlan.packaged(runningArtifact,argv,cwd,env):BootPlan.split(argv,cwd,env);
+            packaged?BootPlan.packaged(runningArtifact,effectiveArgv,cwd,env):BootPlan.split(argv,cwd,env);
         if(boot.launcher().equals("js")) {
             if(!boot.target().equals("init"))
                 throw new KernelException(ErrorCode.ENTRY_NOT_FOUND,"Unsupported JS boot target: "+boot.target());

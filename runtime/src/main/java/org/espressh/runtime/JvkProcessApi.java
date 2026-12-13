@@ -433,9 +433,10 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
         boolean distribution = !script && allowed && kernel != null && !ownerDispatcher.isEmpty()
             && kernel.sameDistribution(shellClasspath, request);
         boolean nested = packagedShell != null
-            || distribution && request.argv().get(0).equals(ownerDispatcher + ":esh");
-        if (!nested && EspressoRuntimeProvider.JAVASCRIPT_SHELL_ENTRY.equals(request.argv().get(0)))
-          throw denied("js:esh requires foreground shell authority");
+            || distribution && (request.argv().get(0).equals(ownerDispatcher + ":tsh")
+                || request.argv().get(0).equals(ownerDispatcher + ":esh"));
+        if (!nested && JavaScriptRuntime.isShellEntry(request.argv().get(0)))
+          throw denied(request.argv().get(0) + " requires foreground shell authority");
         boolean shutdown = distribution && request.argv().get(0).equals(ownerDispatcher + ":shutdown");
         boolean outputApplet = distribution && request.redirectsOutput()
             && request.argv().get(0).startsWith(ownerDispatcher + ":");
@@ -465,7 +466,7 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
           }
           var childIo = foregroundChild ? vts.processIo(terminal, child.pid())
               : ProcessIo.background(output.out(), output.err());
-          var launch = nested && EspressoRuntimeProvider.JAVASCRIPT_SHELL_ENTRY.equals(request.argv().get(0))
+          var launch = nested && JavaScriptRuntime.isShellEntry(request.argv().get(0))
               ? provider.prepareJavaScriptSystem(
                   JavaScriptRuntime.Role.SHELL,
                   request,
@@ -616,7 +617,7 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
     }
     String className = entry.substring(0, colon), target = entry.substring(colon + 1);
     argv.add(0, target);
-    if (Set.of("init", "esh", "shutdown").contains(target)) {
+    if (Set.of("init", "esh", "tsh", "shutdown").contains(target)) {
       throw denied("Target cannot run in worker");
     }
     synchronized (this) {
@@ -893,7 +894,7 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
     if (!request.redirectsOutput()) return;
     String entry = request.argv().get(0);
     int colon = entry.indexOf(':');
-    if (colon > 0 && Set.of("init", "esh", "shutdown").contains(entry.substring(colon + 1)))
+    if (colon > 0 && Set.of("init", "esh", "tsh", "shutdown").contains(entry.substring(colon + 1)))
       throw new KernelException(ErrorCode.CONFIG_ERROR,
           "Output redirection is not supported for lifecycle targets");
   }

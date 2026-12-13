@@ -1,4 +1,6 @@
-const bridge = globalThis.__jvk_bootstrap_once();
+import { __get } from "jvk:_bootstrap";
+
+const bridge = __get();
 
 export const spawn = (spec) => bridge.spawn(spec);
 export const waitOutcome = (pid) => bridge.waitOutcome(pid);
