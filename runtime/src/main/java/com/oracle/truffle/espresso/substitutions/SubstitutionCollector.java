@@ -6,7 +6,7 @@ import java.util.List;
 /**
  * Static factory inventory from org.graalvm.espresso:espresso-language:25.4.4.1.1.
  * Artifact SHA-256: 057e88f0c873d2b5ac111d469c13caa9572bade0daff14a6ce121824ca324352
- * Retains official collector order, followed by the existing Espressh substitutions.
+ * Retains official collector order, followed by the TruffleShell substitutions.
  */
 public final class SubstitutionCollector {
 

@@ -20,6 +20,86 @@ const BUILTINS = new Set([
   "exit",
 ]);
 
+const COREUTILS_APPLETS = new Set([
+  "[",
+  "arch",
+  "b2sum",
+  "base32",
+  "base64",
+  "basename",
+  "basenc",
+  "cat",
+  "cksum",
+  "comm",
+  "cp",
+  "csplit",
+  "cut",
+  "date",
+  "dd",
+  "dir",
+  "dircolors",
+  "dirname",
+  "expand",
+  "expr",
+  "factor",
+  "false",
+  "fmt",
+  "fold",
+  "head",
+  "hostid",
+  "join",
+  "link",
+  "ln",
+  "ls",
+  "md5sum",
+  "mkdir",
+  "mktemp",
+  "mv",
+  "nl",
+  "nproc",
+  "numfmt",
+  "od",
+  "paste",
+  "pathchk",
+  "pr",
+  "printenv",
+  "printf",
+  "ptx",
+  "readlink",
+  "realpath",
+  "rm",
+  "rmdir",
+  "seq",
+  "sha1sum",
+  "sha224sum",
+  "sha256sum",
+  "sha384sum",
+  "sha512sum",
+  "shred",
+  "shuf",
+  "sleep",
+  "sort",
+  "split",
+  "sum",
+  "tac",
+  "tail",
+  "tee",
+  "test",
+  "touch",
+  "tr",
+  "true",
+  "truncate",
+  "tsort",
+  "tty",
+  "uname",
+  "unexpand",
+  "uniq",
+  "unlink",
+  "vdir",
+  "wc",
+  "yes",
+]);
+
 const TERMINAL_STATES = new Set(["EXITED", "FAILED", "CANCELLED"]);
 const JAVA_HOME_OPTION = "--java.JavaHome=";
 const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -124,6 +204,8 @@ function displayRuntimes() {
   if (info.languages) {
     out += `Languages: ${Array.from(info.languages).join(", ")}\n`;
   }
+  const cuPath = sys.coreutilsPath();
+  out += `Coreutils: ${cuPath ? cuPath : "not installed"}\n`;
   out += `Parser: ${parserBackend}\n`;
   const list = Array.from(info.runtimes);
   for (const rt of list) {
@@ -398,6 +480,17 @@ function resolveManagedCommand(words, cmd, isAsync) {
   if (first === "wasm") {
     if (isAsync) throw unavailableError("WebAssembly commands require the foreground");
     return buildRequest(shellRuntime, [":wasm", ...words.slice(1)], [], cmd);
+  }
+
+  if (COREUTILS_APPLETS.has(first)) {
+    if (isAsync) throw unavailableError(`${first} requires the foreground`);
+    const cuPath = sys.coreutilsPath();
+    if (!cuPath) {
+      throw unavailableError(
+        `COMMAND_NOT_AVAILABLE: ${first} requires GraalWasm and share/wasm/coreutils.wasm`
+      );
+    }
+    return buildRequest(shellRuntime, [":wasm", cuPath, first, ...words.slice(1)], [], cmd);
   }
 
   if (first === "python") {

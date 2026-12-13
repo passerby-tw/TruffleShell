@@ -237,12 +237,6 @@ public final class JVK implements AutoCloseable {
     return provider.sameDistribution(parentClasspath, child.classpath());
   }
 
-  JarEntryPlan packagedShell(LaunchRequest request, String dispatcher) {
-    if (!PackagedShell.DISPATCHER.equals(dispatcher)
-        || !PackagedShell.matches(request, bootstrap)) return null;
-    return PackagedShell.distributionPlan(request.cwd().resolve(request.argv().get(1)));
-  }
-
   boolean tryCloseTerminal(long caller, long terminal) {
     synchronized (processes) {
       // The inherited Host console cannot return to its parent shell while this
@@ -343,7 +337,7 @@ public final class JVK implements AutoCloseable {
                     && (failure != null
                         || terminal.execution().process().state() == ProcessState.FAILED)) {
                   initExit.completeExceptionally(
-                      new KernelException(ErrorCode.START_FAILED, "Terminal-root esh failed"));
+                      new KernelException(ErrorCode.START_FAILED, "Terminal shell failed"));
                   requestShutdown(Duration.ofSeconds(10));
                 }
               });
@@ -355,7 +349,7 @@ public final class JVK implements AutoCloseable {
       Throwable cause = terminal.execution().diagnosticCause();
       // The execution cleanup callback may already have removed this frontend.
       frontendLost(terminal.terminal().frontendId());
-      throw new KernelException(ErrorCode.START_FAILED, "Terminal-root esh initialization failed",
+      throw new KernelException(ErrorCode.START_FAILED, "Terminal shell initialization failed",
           cause != null ? cause : failure.getCause());
     }
   }

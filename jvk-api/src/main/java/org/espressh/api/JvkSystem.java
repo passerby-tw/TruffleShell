@@ -13,7 +13,7 @@ public abstract class JvkSystem {
 
     protected JvkSystem() {}
 
-    /** Returns this Guest Context's provider, or fails when managed Espressh is unavailable. */
+    /** Returns this Guest Context's provider. */
     public static JvkSystem current() {
         JvkSystem result = current;
         if (result == null) {
@@ -24,7 +24,7 @@ public abstract class JvkSystem {
                         var providers = ServiceLoader.load(JvkSystem.class).iterator();
                         if (!providers.hasNext()) {
                             throw new IllegalStateException(
-                                    "JVK_PROVIDER_UNAVAILABLE: managed Espressh required");
+                                    "JVK_PROVIDER_UNAVAILABLE: managed JVK Guest required");
                         }
                         result = providers.next();
                     } catch (ServiceConfigurationError failure) {
@@ -62,5 +62,12 @@ public abstract class JvkSystem {
 
     public abstract ProcessOutcomeDto waitOutcome(long pid);
 
+    /**
+     * Runs a command in the legacy applet worker.
+     *
+     * @deprecated Use {@link #spawn(LaunchRequestDto)} and {@link #waitOutcome(long)}
+     *     to launch and await a separate JVP.
+     */
+    @Deprecated
     public abstract int runApplet(LaunchRequestDto request);
 }

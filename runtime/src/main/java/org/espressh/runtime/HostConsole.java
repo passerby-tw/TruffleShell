@@ -95,7 +95,7 @@ public final class HostConsole implements AutoCloseable {
           if (input == System.in && System.console() != null) {
             lost(t);
           } else {
-            // A pipe writer can finish before esh starts reading. Drain its bytes before EOF.
+            // A pipe writer can finish before the shell starts reading. Drain its bytes before EOF.
             vts.inputEnded(t.frontendId());
           }
           return;

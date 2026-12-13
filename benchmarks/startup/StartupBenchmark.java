@@ -26,7 +26,7 @@ public final class StartupBenchmark {
                 throw new UsageFailure("host-process must be run outside Espresso in a host JVM.");
             }
             if (options.mode().equals("guest-process") && !espresso) {
-                throw new UsageFailure("guest-process must be run inside Espressh in an Espresso Guest JVM.");
+                throw new UsageFailure("guest-process requires a managed Espresso JVM.");
             }
             run(options, espresso);
         } catch (UsageFailure failure) {

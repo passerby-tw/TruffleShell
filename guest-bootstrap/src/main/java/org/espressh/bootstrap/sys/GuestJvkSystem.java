@@ -120,6 +120,8 @@ public final class GuestJvkSystem extends JvkSystem {
                 text(member(result, "error")), text(member(result, "message")));
     }
 
+    /** @deprecated Use {@link #spawn(LaunchRequestDto)} and {@link #waitOutcome(long)}. */
+    @Deprecated
     @Override
     public int runApplet(LaunchRequestDto request) {
         return integer(call("runApplet", request));

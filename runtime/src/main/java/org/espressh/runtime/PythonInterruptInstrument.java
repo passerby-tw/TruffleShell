@@ -10,7 +10,7 @@ import java.util.function.BooleanSupplier;
 import org.graalvm.polyglot.Engine;
 
 /** Delivers a catchable Python exception on the JVP owner thread at a Truffle safepoint. */
-@TruffleInstrument.Registration(id = "espressh-python-interrupt", name = "Espressh Python interrupt",
+@TruffleInstrument.Registration(id = "espressh-python-interrupt", name = "JVK Python interrupt",
     services = PythonInterruptInstrument.class)
 public final class PythonInterruptInstrument extends TruffleInstrument {
   private static final String ID = "espressh-python-interrupt";

@@ -1,19 +1,16 @@
 package org.espressh.runtime;
 
 import org.espressh.api.JvkSystem;
-import org.espressh.jbox.JBox;
 
-/** One executable entry for Host boot and an existing managed Guest shell. */
-public final class Espressh {
-    private Espressh() {}
+/** One executable entry for Host boot. Unmanaged Guest calls fail cleanly. */
+public final class TruffleShell {
+    private TruffleShell() {}
 
     public static void main(String[] args) throws Exception {
         if (guestVm()) {
             // A broken or unmanaged Guest must fail here, never bootstrap a Host kernel.
             JvkSystem.current();
-            if (args.length != 0)
-                throw new IllegalArgumentException("CONFIG_ERROR: Guest espressh.jar accepts no arguments");
-            JBox.main(new String[]{"esh"});
+            throw new IllegalStateException("ACCESS_DENIED: TruffleShell cannot be bootstrapped inside a Guest JVM");
         } else {
             HostLauncher.main(args);
         }
@@ -22,7 +19,7 @@ public final class Espressh {
     private static boolean guestVm() {
         try {
             Class.forName("com.oracle.truffle.espresso.polyglot.Polyglot", false,
-                    Espressh.class.getClassLoader());
+                    TruffleShell.class.getClassLoader());
             return true;
         } catch (ClassNotFoundException hostVm) {
             return false;

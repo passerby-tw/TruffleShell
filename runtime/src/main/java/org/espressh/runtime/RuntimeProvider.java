@@ -27,8 +27,6 @@ public final class RuntimeProvider implements AutoCloseable {
   static final String PYTHON_ENTRY = ":python";
   static final String JAVASCRIPT_ENTRY = ":js";
   static final String WASM_ENTRY = WasmRuntime.ENTRY;
-  static final String JAVASCRIPT_INIT_ENTRY = JavaScriptRuntime.INIT_ENTRY;
-  static final String JAVASCRIPT_SHELL_ENTRY = JavaScriptRuntime.SHELL_ENTRY;
 
   private final EspressoRuntime espressoRuntime;
   private final JavaScriptRuntime javascriptRuntime = new JavaScriptRuntime();
@@ -51,6 +49,7 @@ public final class RuntimeProvider implements AutoCloseable {
   synchronized String engineVersion() {
     Engine javaEngine = espressoRuntime.engineIfInitialized();
     if (javaEngine != null) return javaEngine.getVersion();
+    if (!EspressoRuntime.isAvailable()) return "not installed";
     Engine jsEngine = javascriptRuntime.engineIfInitialized();
     if (jsEngine != null) return jsEngine.getVersion() + " (lazy)";
     Engine wasmEngine = wasmRuntime.engineIfInitialized();
@@ -65,12 +64,12 @@ public final class RuntimeProvider implements AutoCloseable {
             .build()) {
       var available = probe.getLanguages().keySet();
       List<String> supported = new ArrayList<>();
-      for (String id : List.of("java", "js", "wasm", "python")) {
+      for (String id : List.of("js", "wasm", "java", "python")) {
         if (available.contains(id)) supported.add(id);
       }
       return List.copyOf(supported);
     } catch (RuntimeException | LinkageError unavailable) {
-      return List.of("java");
+      return List.of("js");
     }
   }
 
@@ -96,7 +95,7 @@ public final class RuntimeProvider implements AutoCloseable {
     return start(process, profile, io, sys, false, null);
   }
 
-  /** Temporary dedicated JBox worker; caller owns its lifetime. Not a Guest API. */
+  /** Starts a legacy Java applet worker whose lifetime is owned by the caller. */
   public synchronized Execution startAppletWorker(
       ProcessRecord process, RuntimeProfile profile, ProcessIo io, Object sys) {
     return start(process, profile, io, sys, true, null);
@@ -250,7 +249,7 @@ public final class RuntimeProvider implements AutoCloseable {
     private volatile AppletCommand activeCommand;
     private volatile Value cooperativeDispatcher;
     private long appletGeneration;
-    private final org.espressh.runtime.substitutions.EnvSubstitution.EnvironmentState environment;
+    private final EnvironmentState environment;
     private boolean accepting = true;
     private final CompletableFuture<Void> ready = new CompletableFuture<>();
     private Context context;
@@ -274,9 +273,7 @@ public final class RuntimeProvider implements AutoCloseable {
       this.graphics = new org.espressh.runtime.graphics.HostGraphicsService(process.pid());
       this.appletWorker = appletWorker;
       this.script = script;
-      environment =
-          new org.espressh.runtime.substitutions.EnvSubstitution.EnvironmentState(
-              process.request().environment());
+      environment = new EnvironmentState(process.request().environment());
       worker = new Thread(this::run, "jvp-" + process.pid());
     }
 
@@ -586,7 +583,7 @@ public final class RuntimeProvider implements AutoCloseable {
       Context created = null;
       boolean[] initializingJava = {false};
       boolean entryStarted = false;
-      org.espressh.runtime.substitutions.EnvSubstitution.begin(environment);
+      boolean espressoEnvBound = false;
       try {
         LaunchRequest request = process.request();
         synchronized (this) {
@@ -652,6 +649,8 @@ public final class RuntimeProvider implements AutoCloseable {
         timing.begin(ENTRY_RESOLVE);
         EspressoRuntime.Entry entry = espressoRuntime.resolve(request);
         created = espressoRuntime.buildContext(request, entry, profile, io, sys, timing);
+        EspressoEngineFactory.beginEnv(environment);
+        espressoEnvBound = true;
         synchronized (this) {
           context = created;
           if (stop) throw new StoppedBeforeEntry();
@@ -708,7 +707,7 @@ public final class RuntimeProvider implements AutoCloseable {
                     && result != null
                     && result.state() == ProcessState.FAILED);
         traceWorker("ENTRY_ENDED", false);
-        org.espressh.runtime.substitutions.EnvSubstitution.end();
+        if (espressoEnvBound) EspressoEngineFactory.endEnv();
         rejectCommands(new KernelException(ErrorCode.RESOURCE_CLOSED, "Execution ended"));
         // Application mode is MAIN_BOUND; worker remains live between commands.
         Throwable terminationFailure = null;

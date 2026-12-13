@@ -3,6 +3,8 @@ package org.espressh.runtime;
 import static org.espressh.runtime.ExecutionTiming.Phase.*;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -23,10 +25,10 @@ import org.graalvm.polyglot.Value;
 import org.graalvm.polyglot.io.IOAccess;
 
 /**
- * Managed Espresso (Guest Java) runtime ({@code jvk-espresso}) implementing {@link JvpRuntime}.
- * Lazily initializes the pinned Espresso {@link Engine} only when a Java JVP is launched, owning
- * substitution verification, {@link GuestClasspath} projection, Java entry resolution, and Guest
- * {@code IoBootstrap} initialization.
+ * Optional managed Espresso (Guest Java) runtime ({@code jvk-espresso}) implementing {@link
+ * JvpRuntime}. Has no direct bytecode references to Espresso internals so TruffleShell runs cleanly
+ * without Espresso JARs installed; loads {@link EspressoEngineFactory} and {@link GuestClasspath}
+ * on demand only when a Java JVP is launched.
  */
 final class EspressoRuntime implements JvpRuntime {
   static final String JAVA = "java";
@@ -36,12 +38,25 @@ final class EspressoRuntime implements JvpRuntime {
 
   record PreparedEntry(Value guestClass, Value guestArray, Value cooperativeDispatcher) {}
 
-  private final GuestClasspath guestClasspath;
+  private final Path bootstrapClasspath;
+  private GuestClasspath guestClasspath;
   private Engine engine;
   private boolean closed;
 
   EspressoRuntime(Path bootstrapClasspath) {
-    this.guestClasspath = GuestClasspath.open(Objects.requireNonNull(bootstrapClasspath));
+    this.bootstrapClasspath = Objects.requireNonNull(bootstrapClasspath).toAbsolutePath();
+  }
+
+  static boolean isAvailable() {
+    try (Engine probe =
+        Engine.newBuilder()
+            .useSystemProperties(false)
+            .option("engine.WarnInterpreterOnly", "false")
+            .build()) {
+      return probe.getLanguages().containsKey(JAVA);
+    } catch (RuntimeException | LinkageError unavailable) {
+      return false;
+    }
   }
 
   @Override
@@ -52,7 +67,20 @@ final class EspressoRuntime implements JvpRuntime {
   @Override
   public synchronized Engine engine() {
     if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Espresso runtime is closed");
-    if (engine == null) engine = newEngine();
+    if (engine == null) {
+      if (!isAvailable()) {
+        throw new KernelException(
+            ErrorCode.COMMAND_NOT_AVAILABLE, "Espresso (Java) runtime is not installed");
+      }
+      try {
+        engine = EspressoEngineFactory.build();
+      } catch (LinkageError unavailable) {
+        throw new KernelException(
+            ErrorCode.COMMAND_NOT_AVAILABLE,
+            "Espresso (Java) runtime is not installed",
+            unavailable);
+      }
+    }
     return engine;
   }
 
@@ -60,17 +88,57 @@ final class EspressoRuntime implements JvpRuntime {
     return engine;
   }
 
-  List<Path> distributionClasspath(List<Path> application) {
-    return guestClasspath.distributionSnapshot(application);
+  private synchronized GuestClasspath guestClasspath() {
+    if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Espresso runtime is closed");
+    if (guestClasspath == null) {
+      guestClasspath = GuestClasspath.open(bootstrapClasspath);
+    }
+    return guestClasspath;
   }
 
-  boolean sameDistribution(List<Path> parent, List<Path> child) {
-    return distributionClasspath(parent).equals(guestClasspath.applicationSnapshot(child));
+  synchronized List<Path> distributionClasspath(List<Path> application) {
+    if (guestClasspath != null) return guestClasspath.distributionSnapshot(application);
+    return normalizePaths(application);
   }
 
-  boolean sameBootClasspath(List<Path> parent, List<Path> child) {
-    return guestClasspath.applicationSnapshot(parent).equals(guestClasspath.applicationSnapshot(child))
-        || sameDistribution(parent, child);
+  synchronized boolean sameDistribution(List<Path> parent, List<Path> child) {
+    if (guestClasspath != null) {
+      return guestClasspath
+          .distributionSnapshot(parent)
+          .equals(guestClasspath.applicationSnapshot(child));
+    }
+    return samePathList(parent, child);
+  }
+
+  synchronized boolean sameBootClasspath(List<Path> parent, List<Path> child) {
+    if (guestClasspath != null) {
+      return guestClasspath
+              .applicationSnapshot(parent)
+              .equals(guestClasspath.applicationSnapshot(child))
+          || sameDistribution(parent, child);
+    }
+    return samePathList(parent, child);
+  }
+
+  private static List<Path> normalizePaths(List<Path> paths) {
+    List<Path> result = new ArrayList<>(paths.size());
+    for (Path p : paths) result.add(p.toAbsolutePath().normalize());
+    return List.copyOf(result);
+  }
+
+  private static boolean samePathList(List<Path> a, List<Path> b) {
+    if (a.size() != b.size()) return false;
+    for (int i = 0; i < a.size(); i++) {
+      Path pa = a.get(i).toAbsolutePath().normalize();
+      Path pb = b.get(i).toAbsolutePath().normalize();
+      if (pa.equals(pb)) continue;
+      try {
+        if (!Files.isSameFile(pa, pb)) return false;
+      } catch (IOException unreadable) {
+        return false;
+      }
+    }
+    return true;
   }
 
   Entry resolve(LaunchRequest request) {
@@ -92,8 +160,8 @@ final class EspressoRuntime implements JvpRuntime {
       words.remove(0);
       Path jar = request.cwd().resolve(words.remove(0));
       JarEntryPlan plan =
-          PackagedShell.isDistributionJar(jar, guestClasspath.distribution())
-              ? PackagedShell.distributionPlan(jar)
+          DistributionJar.matches(jar, bootstrapClasspath)
+              ? DistributionJar.entryPlan(jar)
               : JarEntryPlan.read(jar);
       main = plan.mainClass();
       cp = plan.classpath();
@@ -122,10 +190,12 @@ final class EspressoRuntime implements JvpRuntime {
       ProcessIo io,
       Object sys,
       ExecutionTiming timing) {
+    Engine espresso = engine();
+    GuestClasspath cp = guestClasspath();
     timing.begin(CONTEXT_CONFIG);
     var builder =
         Context.newBuilder(JAVA)
-            .engine(engine())
+            .engine(espresso)
             .allowExperimentalOptions(true)
             .allowIO(IOAccess.ALL)
             .allowCreateThread(true)
@@ -145,15 +215,13 @@ final class EspressoRuntime implements JvpRuntime {
             .option("java.JavaHome", profile.javaHome().toString())
             .option(
                 "java.Classpath",
-                guestClasspath
-                    .project(
+                cp.project(
                         entry.classpath(), sys instanceof JvkProcessApi api && api.distributionRole())
                     .stream()
                     .map(Path::toString)
                     .collect(java.util.stream.Collectors.joining(File.pathSeparator)))
             // Parsing hint only; Host same-file checks remain the shell authority.
-            .option(
-                "java.Properties.espressh.distribution", guestClasspath.distribution().toString())
+            .option("java.Properties.espressh.distribution", cp.distribution().toString())
             .option("java.Properties.user.dir", request.cwd().toString())
             // Display ownership belongs to the Host graphics backend, not Guest DISPLAY.
             .option(
@@ -222,76 +290,6 @@ final class EspressoRuntime implements JvpRuntime {
     return new PreparedEntry(guestClass, guestArray, cooperativeDispatcher);
   }
 
-  private static Engine newEngine() {
-    var factories =
-        com.oracle.truffle.espresso.substitutions.SubstitutionCollector.getInstances(
-            com.oracle.truffle.espresso.substitutions.JavaSubstitution.Factory.class);
-    if (!factories.containsAll(
-        List.of(
-            org.espressh.runtime.substitutions.EnvSubstitution.NAMED,
-            org.espressh.runtime.substitutions.EnvSubstitution.ALL,
-            org.espressh.runtime.substitutions.ProcessHandleSubstitution.CURRENT,
-            org.espressh.runtime.substitutions.ProcessHandleSubstitution.OF,
-            org.espressh.runtime.substitutions.ProcessHandleSubstitution.ALL,
-            org.espressh.runtime.substitutions.HostProcessSubstitution.START,
-            org.espressh.runtime.substitutions.ChannelInputSubstitution.READ_ALL_BYTES,
-            org.espressh.runtime.substitutions.FileSystemSubstitution.EXCLUSIVE_CREATE,
-            org.espressh.runtime.substitutions.NioAccessSubstitution.CHECK_ACCESS,
-            org.espressh.runtime.substitutions.CanonicalizeSubstitution.CANONICALIZE,
-            org.espressh.runtime.substitutions.ManagementSubstitution.MEMORY_USAGE,
-            org.espressh.runtime.substitutions.ManagementSubstitution.GC_COLLECTION_TIME,
-            org.espressh.runtime.substitutions.ManagementSubstitution.GC_COLLECTION_COUNT,
-            org.espressh.runtime.substitutions.UnixIdentitySubstitution.UNIX_INFO,
-            org.espressh.runtime.substitutions.RuntimeMemorySubstitution.TOTAL_MEMORY,
-            org.espressh.runtime.substitutions.RuntimeMemorySubstitution.FREE_MEMORY,
-            org.espressh.runtime.substitutions.RuntimeMemorySubstitution.GC,
-            org.espressh.runtime.substitutions.SerializationSubstitution.INIT_NATIVE,
-            org.espressh.runtime.substitutions.SerializationSubstitution.HAS_STATIC_INITIALIZER,
-            org.espressh.runtime.substitutions.FileLengthSubstitution.GET_LENGTH,
-            org.espressh.runtime.substitutions.GuestBufferTransferSubstitution.MAX_DIRECT_TRANSFER_SIZE,
-            org.espressh.runtime.substitutions.GuestBufferTransferSubstitution.TRANSFER_TO,
-            org.espressh.runtime.substitutions.GuestBufferTransferSubstitution.TRANSFER_FROM,
-            org.espressh.runtime.substitutions.GuestBufferTransferSubstitution.PWRITE,
-            org.espressh.runtime.substitutions.FileRenameSubstitution.RENAME,
-            org.espressh.runtime.substitutions.FileInputSkipSubstitution.SKIP,
-            org.espressh.runtime.substitutions.ConsoleTtySubstitution.TTY_STATUS,
-            org.espressh.runtime.substitutions.awt.AwtFactorySubstitution.ENVIRONMENT,
-            org.espressh.runtime.substitutions.awt.AwtFactorySubstitution.TOOLKIT,
-            org.espressh.runtime.substitutions.awt.AwtFontSubstitution.COMPONENT,
-            org.espressh.runtime.substitutions.awt.AwtSwingFontSubstitution.FACTORY,
-            org.espressh.runtime.substitutions.awt.AwtFontSubstitution.GRAPHICS,
-            org.espressh.runtime.substitutions.awt.AwtFontSubstitution.GRAPHICS_DEFAULT,
-            org.espressh.runtime.substitutions.awt.AwtFocusSubstitution.FACTORY,
-            org.espressh.runtime.substitutions.awt.AwtImageGraphicsSubstitution.FACTORY,
-            org.espressh.runtime.substitutions.awt.AwtComponentFactorySubstitution.FACTORY,
-            org.espressh.runtime.substitutions.awt.AwtInputContextSubstitution.FACTORY,
-            org.espressh.runtime.substitutions.awt.UnsupportedFontSubstitution.FACTORY)))
-      throw new IllegalStateException(
-          "Missing pinned Espresso substitutions: espressh-runtime must precede Espresso dependency"
-              + " JARs on the Host classpath");
-    if (!factories.containsAll(
-        java.util.Arrays.asList(org.espressh.runtime.substitutions.awt.AwtTextSubstitution.FACTORIES)))
-      throw new IllegalStateException("Missing Guest AWT text substitutions");
-    var builder = Engine.newBuilder(JAVA).option("engine.WarnInterpreterOnly", "false");
-    if (System.getProperty("polyglot.log.file") == null) {
-      // Runtime diagnostics belong to the Host, not a Guest's terminal stderr.
-      // Engine close must not close the borrowed Host stream.
-      builder.logHandler(
-          new java.io.FilterOutputStream(System.err) {
-            @Override
-            public void write(byte[] bytes, int offset, int length) throws java.io.IOException {
-              out.write(bytes, offset, length);
-            }
-
-            @Override
-            public void close() throws java.io.IOException {
-              flush();
-            }
-          });
-    }
-    return builder.build();
-  }
-
   @Override
   public synchronized void close() {
     if (closed) return;
@@ -302,7 +300,10 @@ final class EspressoRuntime implements JvpRuntime {
         engine = null;
       }
     } finally {
-      guestClasspath.close();
+      if (guestClasspath != null) {
+        guestClasspath.close();
+        guestClasspath = null;
+      }
     }
   }
 }

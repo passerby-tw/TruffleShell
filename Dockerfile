@@ -12,7 +12,6 @@ COPY pom.xml ./
 COPY jvk-api/ ./jvk-api/
 COPY core/ ./core/
 COPY guest-bootstrap/ ./guest-bootstrap/
-COPY jbox/ ./jbox/
 COPY runtime/ ./runtime/
 COPY dist/ ./dist/
 RUN if [ -n "${MAVEN_PROFILES}" ]; then \

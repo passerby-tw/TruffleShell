@@ -6,23 +6,19 @@ import java.util.*;
 import java.util.jar.JarFile;
 import org.espressh.core.*;
 
-/** Host executable entry. Guest init is always executed by the pinned Espresso provider. */
+/** Host boot and assembly for the packaged shell or an explicit managed init. */
 public final class HostLauncher {
     private HostLauncher() {}
     public record Prepared(BootPlan boot,Path hostJavaHome,String entryClass) {}
     public static Prepared prepare(Path runningArtifact,List<String> argv,Path cwd,Map<String,String> env) throws IOException {
         boolean packaged=false;
-        boolean jsDefault=false;
         if(Files.isRegularFile(runningArtifact))try(var jar=new JarFile(runningArtifact.toFile())) {
-            packaged=jar.getJarEntry("org/espressh/jbox/JBox.class")!=null;
-            jsDefault=jar.getJarEntry(JavaScriptRuntime.INIT_RESOURCE)!=null
+            packaged=jar.getJarEntry(JavaScriptRuntime.INIT_RESOURCE)!=null
                     && jar.getJarEntry(JavaScriptRuntime.SHELL_RESOURCE)!=null
-                    && jar.getJarEntry(JavaScriptRuntime.TBOX_RESOURCE)!=null
-                    && JavaScriptRuntime.isAvailable();
+                    && jar.getJarEntry(JavaScriptRuntime.TBOX_RESOURCE)!=null;
         }
-        List<String> effectiveArgv=packaged&&argv.isEmpty()&&jsDefault?List.of(JavaScriptRuntime.TBOX_INIT_ENTRY):argv;
         BootPlan boot=argv.size()>0&&argv.get(0).equals("--boot")?BootPlan.split(argv,cwd,env):
-            packaged?BootPlan.packaged(runningArtifact,effectiveArgv,cwd,env):BootPlan.split(argv,cwd,env);
+            packaged?BootPlan.packaged(runningArtifact,argv,cwd,env):BootPlan.split(argv,cwd,env);
         if(boot.launcher().equals("tbox") || boot.launcher().equals("js")) {
             if(!boot.target().equals("init"))
                 throw new KernelException(ErrorCode.ENTRY_NOT_FOUND,"Unsupported TBox/JS boot target: "+boot.target());
@@ -37,7 +33,7 @@ public final class HostLauncher {
             validateHome(home);
             return new Prepared(boot,home,boot.launcher());
         }
-        String entry=boot.launcher().equals("jbox")?"org.espressh.jbox.JBox":boot.launcher();
+        String entry=boot.launcher();
         if(!entry.matches("[\\p{javaJavaIdentifierStart}][\\p{javaJavaIdentifierPart}.]*"))
             throw new KernelException(ErrorCode.ENTRY_NOT_FOUND,"Invalid managed launcher class");
         try(var jar=new JarFile(boot.artifact().toFile())) {

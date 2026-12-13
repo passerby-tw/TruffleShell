@@ -7,6 +7,8 @@ import com.oracle.truffle.espresso.descriptors.EspressoSymbols;
 import com.oracle.truffle.espresso.impl.ObjectKlass;
 import com.oracle.truffle.espresso.impl.Method;
 
+import org.espressh.runtime.EnvironmentState;
+
 /** Pinned Espresso 25.4.4.1.1 internal API. No Host map is exported. */
 public final class EnvSubstitution extends JavaSubstitution {
     static {
@@ -19,13 +21,6 @@ public final class EnvSubstitution extends JavaSubstitution {
         signature("(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;");
         signature("(Ljava/util/Map;)Ljava/util/Map;");
     }
-    /** Host-owned per-Context environment. No guest receiver or mutable map is exported. */
-    public static final class EnvironmentState {
-        private volatile java.util.Map<String,String> snapshot;
-        public EnvironmentState(java.util.Map<String,String> env) { replace(env); }
-        public void replace(java.util.Map<String,String> env) { snapshot=java.util.Map.copyOf(env); }
-        public java.util.Map<String,String> snapshot() { return snapshot; }
-    }
     private static final ThreadLocal<EnvironmentState> INITIALIZING=new ThreadLocal<>();
     private static final java.util.Map<EspressoContext,EnvironmentState> STATES=
         java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
@@ -37,7 +32,7 @@ public final class EnvSubstitution extends JavaSubstitution {
             state=STATES.get(ctx);
             if(state==null && INITIALIZING.get()!=null) { state=INITIALIZING.get();STATES.put(ctx,state); }
         }
-        return state==null?ctx.getEnv().getEnvironment():state.snapshot;
+        return state==null?ctx.getEnv().getEnvironment():state.snapshot();
     }
     private final boolean named;
     public static final Factory NAMED = factory(true);

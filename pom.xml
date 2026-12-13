@@ -9,7 +9,6 @@
     <module>jvk-api</module>
     <module>core</module>
     <module>guest-bootstrap</module>
-    <module>jbox</module>
     <module>runtime</module>
     <module>dist</module>
   </modules>

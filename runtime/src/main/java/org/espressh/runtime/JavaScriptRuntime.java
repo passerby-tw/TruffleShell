@@ -51,8 +51,6 @@ final class JavaScriptRuntime implements JvpRuntime {
   static final String TBOX_PS_ENTRY = "tbox:ps";
   static final String TBOX_TOP_ENTRY = "tbox:top";
   static final String TBOX_SHUTDOWN_ENTRY = "tbox:shutdown";
-  static final String INIT_ENTRY = TBOX_INIT_ENTRY;
-  static final String SHELL_ENTRY = TBOX_SHELL_ENTRY;
   static final String LEGACY_INIT_ENTRY = "js:init";
   static final String LEGACY_SHELL_ENTRY = "js:tsh";
   static final String LEGACY_ESH_ENTRY = "js:esh";
@@ -184,18 +182,6 @@ final class JavaScriptRuntime implements JvpRuntime {
   static boolean isTboxAppletEntry(String entry) {
     if (entry == null || !entry.startsWith("tbox:")) return false;
     return TBOX_APPLETS.contains(entry.substring("tbox:".length()));
-  }
-
-  static boolean isAvailable() {
-    try (Engine probe =
-        Engine.newBuilder()
-            .useSystemProperties(false)
-            .option("engine.WarnInterpreterOnly", "false")
-            .build()) {
-      return probe.getLanguages().containsKey(JS);
-    } catch (RuntimeException | LinkageError unavailable) {
-      return false;
-    }
   }
 
   synchronized Engine engineIfInitialized() {
@@ -548,6 +534,7 @@ final class JavaScriptRuntime implements JvpRuntime {
     members.put("initialEnv", (ProxyExecutable) args -> envProxy(request.environment()));
     members.put("bootClasspath", (ProxyExecutable) args -> classpathProxy(request.classpath()));
     members.put("runtimeId", (ProxyExecutable) args -> request.runtimeId());
+    members.put("coreutilsPath", (ProxyExecutable) args -> resolveCoreutilsPath(request.classpath()));
     members.put(
         "resolveDirectory",
         (ProxyExecutable)
@@ -638,6 +625,22 @@ final class JavaScriptRuntime implements JvpRuntime {
               buffer.toString(StandardCharsets.UTF_8)));
     } catch (IOException closed) {
       return ProxyObject.fromMap(Map.of("eof", true, "interrupted", false, "text", ""));
+    }
+  }
+
+  private static String resolveCoreutilsPath(List<Path> bootClasspath) {
+    if (bootClasspath == null || bootClasspath.isEmpty() || !WasmRuntime.isAvailable()) return null;
+    try {
+      Path jar = bootClasspath.get(0).toRealPath();
+      Path dir = jar.getParent();
+      if (dir == null) return null;
+      Path wasm = dir.resolve("share/wasm/coreutils.wasm");
+      if (Files.isRegularFile(wasm) && Files.isReadable(wasm)) {
+        return wasm.toRealPath().toString();
+      }
+      return null;
+    } catch (IOException unreadable) {
+      return null;
     }
   }
 

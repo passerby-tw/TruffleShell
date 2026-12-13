@@ -19,5 +19,9 @@ export const initialCwd = () => bridge.initialCwd();
 export const initialEnv = () => bridge.initialEnv();
 export const bootClasspath = () => bridge.bootClasspath();
 export const runtimeId = () => bridge.runtimeId();
+export const coreutilsPath = () => {
+  const value = bridge.coreutilsPath();
+  return value == null ? null : String(value);
+};
 export const resolveDirectory = (cwd, target) => bridge.resolveDirectory(cwd, target);
 export const resolvePath = (cwd, target) => bridge.resolvePath(cwd, target);

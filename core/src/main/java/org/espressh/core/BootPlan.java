@@ -20,7 +20,7 @@ public record BootPlan(Path artifact, String launcher, String target, List<Strin
         return resolve(cwd.resolve(argv.get(1)), argv.subList(2,argv.size()),cwd,environment);
     }
     public static BootPlan packaged(Path runningJar, List<String> argv, Path cwd, Map<String,String> environment) {
-        return resolve(runningJar,argv.isEmpty()?List.of("jbox:init"):argv,cwd,environment);
+        return resolve(runningJar,argv.isEmpty()?List.of("tbox:init"):argv,cwd,environment);
     }
     private static BootPlan resolve(Path artifact, List<String> argv, Path cwd, Map<String,String> environment) {
         String entry=argv.get(0); int colon=entry.indexOf(':');

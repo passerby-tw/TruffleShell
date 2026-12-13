@@ -1,10 +1,10 @@
 # ProcessBuilder startup benchmark
 
-The same standard Java source runs on a Host JVM and inside Espressh. It starts
+The same standard Java source runs on a host JVM and inside TruffleShell. It starts
 a no-op child using `ProcessBuilder`, the current `java.home`, and the current
 classpath. There is no JVK API dependency, shell script, or Python build step.
 
-On the Host, each child is an external JVM. Inside Espressh, each child is a
+On the host, each child is an external JVM. Inside TruffleShell, each child is a
 managed JVP in the same Host JVM.
 
 ## Build
@@ -26,22 +26,22 @@ compile or execute it. Generated classes and JARs are ignored by Git.
 java -jar target/startup-benchmark.jar host-process 30
 ```
 
-## Run inside Espressh
+## Run inside TruffleShell
 
-Build and start Espressh from the repository root:
+Build and start the Java-enabled distribution from the repository root:
 
 ```sh
-mvn clean package
-java -jar runtime/target/espressh.jar
+mvn -Pjava clean package
+java -jar dist/target/truffleshell/truffleshell.jar
 ```
 
-Then enter at the `esh>` prompt:
+Run the benchmark at the `tsh>` prompt:
 
 ```text
 java -jar benchmarks/startup/target/startup-benchmark.jar guest-process 30
 ```
 
-Use an absolute JAR path if Espressh starts in another working directory.
+Use an absolute benchmark JAR path if TruffleShell starts in another working directory.
 The managed ProcessBuilder adapter supports Guest JDK 25.0.5.0.3 and
 25.0.4.1.1 on Linux x86_64.
 
@@ -61,12 +61,12 @@ The output includes the actual VM, Java version/home, classpath, individual
 samples, and a summary. Look for `BENCHMARK_COMPLETE`; the outer runtime exiting
 does not by itself prove that the Guest benchmark completed.
 
-- Top-level benchmark startup and Espressh boot are excluded.
+- Top-level benchmark startup and TruffleShell boot are excluded.
 - First invocation is not a guarantee of a cold filesystem cache, compiler, or
-  shared Engine. Earlier Espressh commands may have warmed the Engine.
+  shared Engine. Earlier Java commands may have warmed the Engine.
 - The mean excluding the first five requires at least six samples; it alone
   does not establish steady state.
-- Compare matching JDKs and record machine load and whether a fresh Espressh
+- Compare matching JDKs and record machine load and whether a fresh TruffleShell
   instance was used. Run multiple instances before drawing performance conclusions.
 - External JVM and managed JVP startup have different lifecycle costs. This
   sequential no-op benchmark does not measure application throughput, parallel
@@ -74,13 +74,13 @@ does not by itself prove that the Guest benchmark completed.
 
 ## Runtime phase diagnostics
 
-To locate managed startup costs, enable Host diagnostics when starting Espressh:
+Enable host diagnostics when starting TruffleShell to locate managed startup costs.
 
 ```sh
-java -Despressh.runtime.timing=true -jar runtime/target/espressh.jar 2>runtime-timing.log
+java -Despressh.runtime.timing=true -jar dist/target/truffleshell/truffleshell.jar 2>runtime-timing.log
 ```
 
-Run the same benchmark at `esh>`. Each completed execution emits one
+Run the same benchmark at `tsh>`. Each completed execution emits one
 `JVP_TIMING` line to Host stderr, including logical PID/parent PID, application
 or worker mode, lifecycle state, cleanup confirmation and phase durations in
 milliseconds. Diagnostics are disabled by default and do not enter child PIPEs

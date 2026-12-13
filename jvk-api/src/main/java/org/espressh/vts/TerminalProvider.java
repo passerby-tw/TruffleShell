@@ -6,6 +6,6 @@ public interface TerminalProvider {
 
   static TerminalProvider current() {
     return java.util.ServiceLoader.load(TerminalProvider.class).findFirst()
-        .orElseThrow(() -> new IllegalStateException("VTS_PROVIDER_UNAVAILABLE: managed Espressh required"));
+        .orElseThrow(() -> new IllegalStateException("VTS_PROVIDER_UNAVAILABLE: managed JVK Guest required"));
   }
 }

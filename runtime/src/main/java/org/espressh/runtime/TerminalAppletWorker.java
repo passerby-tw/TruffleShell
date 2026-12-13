@@ -6,7 +6,7 @@ import java.util.concurrent.*;
 import org.espressh.core.*;
 import org.graalvm.polyglot.PolyglotException;
 
-/** Host coordinator between an esh attachment and its dedicated applet worker. Not exported to Guest. */
+/** Host coordinator between a terminal shell and its dedicated applet worker. */
 public final class TerminalAppletWorker implements AutoCloseable {
     private record Command(List<String> args,Path cwd,Map<String,String> environment,CompletableFuture<Integer> result) {}
     private record Closure(String trigger,String thread,String cause) {}

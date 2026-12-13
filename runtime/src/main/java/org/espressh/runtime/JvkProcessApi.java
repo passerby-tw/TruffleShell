@@ -406,7 +406,6 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
       String language = python ? "Python" : wasm ? "WebAssembly" : "JavaScript";
       RuntimeProvider.ScriptLaunch scriptLaunch = null;
       RuntimeProfile profile = null;
-      JarEntryPlan packagedShell = null;
       if (script) {
         scriptLaunch = prepareScriptLaunch(request, entry, language);
         request = new LaunchRequest(entry, request.argv(), request.cwd(), request.environment(),
@@ -422,10 +421,6 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
         request = prepared.request();
         profile = prepared.profile();
         rejectLifecycleRedirection(request);
-        packagedShell = kernel == null ? null : kernel.packagedShell(request, shellDispatcher);
-        if (packagedShell != null && request.redirectsOutput())
-          throw new KernelException(ErrorCode.CONFIG_ERROR,
-              "Output redirection is not supported for lifecycle targets");
       }
       synchronized (table) {
         processAuthorized();
@@ -436,8 +431,8 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
             && kernel.sameDistribution(shellClasspath, request);
         boolean jsDistribution =
             distribution && ("tbox".equals(ownerDispatcher) || "js".equals(ownerDispatcher));
-        boolean nested = packagedShell != null
-            || distribution && (request.argv().get(0).equals(ownerDispatcher + ":tsh")
+        boolean nested =
+            distribution && (request.argv().get(0).equals(ownerDispatcher + ":tsh")
                 || request.argv().get(0).equals(ownerDispatcher + ":esh"))
             || jsDistribution && JavaScriptRuntime.isShellEntry(request.argv().get(0));
         if (!nested && JavaScriptRuntime.isShellEntry(request.argv().get(0)))
@@ -472,8 +467,7 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
             childApi.appletInspection = true;
             childApi.kernel = kernel;
           }
-          if (nested) childApi.forShell(kernel, ownerDispatcher,
-              packagedShell == null ? request.classpath() : packagedShell.classpath());
+          if (nested) childApi.forShell(kernel, ownerDispatcher, request.classpath());
           if (shutdown) childApi.forShutdown(kernel);
           if (nested || tboxForeground) {
             vts.pushForeground(terminal, caller, child.pid());
@@ -618,6 +612,8 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
     }
   }
 
+  /** @deprecated Use {@link #spawn(LaunchRequest)} and {@link #waitOutcome(long)} for new launches. */
+  @Deprecated
   public int runApplet(LaunchRequest request) {
     if (request.redirectsOutput()) {
       throw new KernelException(ErrorCode.CONFIG_ERROR,
