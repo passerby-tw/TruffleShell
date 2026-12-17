@@ -1,10 +1,12 @@
 # TruffleShell
 
-TruffleShell runs JavaScript, Java, Python, and WebAssembly programs as managed processes in one JVM. TBox provides the `tsh>` shell on GraalJS. Install optional runtimes to run Java applications through Espresso, Python through GraalPy, and WASI utilities through GraalWasm.
+TruffleShell is a shell for Truffle. Run JavaScript, Java, Python, and WebAssembly programs as managed processes in one JVM from the same `tsh>` prompt.
 
 <img width="240" height="240" alt="truffleshell-icon-round" src="https://github.com/user-attachments/assets/464c6f93-94f2-4675-9023-38e2f147b984" />
 
-Each managed process, or JVP, has its own language Context and a logical PID. JVK coordinates startup, I/O, cancellation, and shutdown. VTS connects terminal frontends and routes input to the foreground process.
+TruffleShell grew out of [Espressh](https://github.com/passerby-tw/espressh), a shell for Espresso. Read the story behind the move from JBox to TBox in [A Shell for Truffle, Running Polyglot Apps in One JVM](https://bgplayground.blogspot.com/2026/12/a-shell-for-truffle-running-polyglot.html).
+
+Each Java Virtual Process (JVP) has its own language Context and logical PID. The Java Virtual Kernel (JVK) manages startup, I/O, cancellation, and shutdown. The Virtual Terminal Service (VTS) routes terminal input to the foreground process.
 
 ## Requirements
 
@@ -24,7 +26,7 @@ mvn clean package
 java -jar dist/target/truffleshell/truffleshell.jar
 ```
 
-Maven packaging writes the executable to `dist/target/truffleshell/truffleshell.jar`. The default build includes TBox and GraalJS. Shut down a running instance before replacing its JAR.
+Maven packaging writes the executable to `dist/target/truffleshell/truffleshell.jar`. The default build activates `-Pall` and bundles GraalJS, GraalWasm with coreutils, Espresso, and GraalPy under `lib/` and `share/`. Shut down a running instance before replacing its JAR.
 
 ```text
 tsh> pwd
@@ -35,32 +37,52 @@ tsh> ps
 tsh> runtime list
 ```
 
-### Optional runtimes
+### Try three runtimes in one session
+
+In a writable directory, use JavaScript to create a file, WebAssembly to sort it, and Python to read the result. The commands create or overwrite `fruit.txt` and `sorted.txt`.
+
+```text
+tsh> js -e 'print("pear"); print("apple"); print("pear")' > fruit.txt
+tsh> sort fruit.txt > sorted.txt
+tsh> python -c 'print(open("sorted.txt").read(), end="")'
+apple
+pear
+pear
+```
+
+### How the shell starts
+
+The default distribution includes all four runtimes and initializes each on demand. JVK starts PID 1 at `tbox:init`. GraalJS runs [init.js](runtime/src/main/resources/META-INF/truffleshell/tbox/init.js), which asks JVK to create a terminal and start [tsh.js](runtime/src/main/resources/META-INF/truffleshell/tbox/tsh.js) in a separate JVP. Both programs belong to TBox.
+
+The `java` command that launches TruffleShell starts the host JVM. You can run the entire example above before starting a guest Java VM. Espresso initializes when you first launch a Java application or JDK tool at `tsh>`.
+
+### Choose a smaller distribution
 
 | Maven profile | Included in `dist/target/truffleshell/` |
 | --- | --- |
+| `-Pall` (default) | GraalJS, GraalWasm with coreutils, Espresso, and GraalPy |
+| `-Pjs` | GraalJS (required to boot the default `tbox:init` / `tsh>` shell) |
 | `-Pjava` | Espresso for Java applications and JDK tools |
 | `-Ppython` | GraalPy for Python scripts and the REPL |
 | `-Pwasm` | GraalWasm and the uutils WASI coreutils bundle |
-| `-Pall` | Espresso, GraalPy, GraalWasm, and coreutils |
 
-For example, build the full distribution and start the shell.
+Selecting individual runtime profiles deactivates the default `all` profile. Include `js` to boot TBox. For example, to run the shell with WebAssembly utilities, build with both `js` and `wasm`.
 
 ```sh
-mvn -Pall clean package
+mvn -Pjs,wasm clean package
 java -jar dist/target/truffleshell/truffleshell.jar
 ```
 
-Profiles add runtime JARs under `dist/target/truffleshell/lib/`. Packaging refreshes those JARs and the coreutils bundle for the selected profiles. Keep `truffleshell.jar`, `lib/`, and any `share/` directory together when moving the distribution.
+Profiles copy runtime JARs under `dist/target/truffleshell/lib/`. Packaging refreshes those JARs and the coreutils bundle for the selected profiles. Keep `truffleshell.jar`, `lib/`, and any `share/` directory together when moving the distribution.
 
-Optional runtimes initialize on first use. Run `runtime list` to check which runtimes the current shell can use. `Espresso: not installed` means Java commands are unavailable in that launch layout.
+If the runtime required by the boot entry is missing, JVK cannot start PID 1 and the launcher reports `panic: RUNTIME_NOT_FOUND`. For example, `-Pwasm` alone omits GraalJS, which runs `tbox:init`. A Java `--boot` entry requires Espresso. Once the shell starts, use `runtime list` to check available runtimes.
 
 ## Run Java applications
 
-Build with Espresso and start the distribution from the repository root. The `-Pall` profile also provides Espresso.
+Build with default `-Pall` or `-Pjs,java` and start the distribution from the repository root.
 
 ```sh
-mvn -Pjava clean package
+mvn -Pjs,java clean package
 java -jar dist/target/truffleshell/truffleshell.jar
 ```
 
@@ -102,7 +124,7 @@ Each script runs in a foreground GraalJS JVP. The shell resolves the script path
 
 ## Run Python
 
-Use `-Ppython` or `-Pall`.
+Use `-Pjs,python` or default `-Pall`.
 
 ```text
 tsh> python --version
@@ -125,12 +147,19 @@ TruffleShell validates `pyvenv.cfg` and `lib/python3.13/site-packages`. The envi
 
 ## Run WebAssembly and coreutils
 
-Use `-Pwasm` or `-Pall`. The distribution includes `share/wasm/coreutils.wasm` and its MIT license. The shell locates the bundle relative to `truffleshell.jar`, so `ls`, `cat`, `wc`, and other bundled commands work from the shell's current directory. [uutils coreutils 0.13.0](https://github.com/uutils/coreutils/releases/tag/0.13.0)
+The default build and `-Pjs,wasm` include GraalWasm and a precompiled Rust implementation of the core utilities. A single multicall module, `share/wasm/coreutils.wasm`, selects the utility by its first argument. The distribution includes its MIT license. [uutils coreutils 0.13.0](https://github.com/uutils/coreutils/releases/tag/0.13.0)
+
+From the directory containing `truffleshell.jar`, these commands run the same utility.
 
 ```text
+tsh> wasm share/wasm/coreutils.wasm ls -l
 tsh> ls -l
-tsh> cat hello.txt
-tsh> wc -l hello.txt
+```
+
+For the short form, `tsh` locates the module relative to the JAR. GraalWasm exposes the shell's current working directory to the utility as `.` through WASI. After `cd`, `ls` still finds the same module and lists the new directory.
+
+```text
+tsh> wc -c share/wasm/coreutils.wasm
 tsh> wasm --version
 tsh> wasm module.wasm first second
 ```
@@ -139,15 +168,15 @@ Maven downloads and checks the upstream archive's SHA-256 during packaging and c
 
 ### Build the Deno shell parser
 
-The repository contains the [Rust parser bridge](parser-wasm/) and its Cargo manifest and lockfile. The `parser-wasm` profile resolves the locked dependencies, compiles `deno_task_shell.wasm` under `runtime/target/`, and embeds it in the executable JAR. Install Cargo and the Rust `wasm32-unknown-unknown` target before using this profile.
+The [Rust parser bridge](parser-wasm/) includes its Cargo manifest and lockfile. The `parser-wasm` profile resolves the locked dependencies, compiles `deno_task_shell.wasm` under `runtime/target/`, and embeds it under `META-INF/truffleshell/wasm/` in the executable JAR. Install Cargo and the Rust `wasm32-unknown-unknown` target before using this profile.
 
 ```sh
 rustup target add wasm32-unknown-unknown
-mvn -Pwasm,parser-wasm clean package
+mvn -Pjs,wasm,parser-wasm clean package
 java -jar dist/target/truffleshell/truffleshell.jar
 ```
 
-Use `-Pall,parser-wasm` to include all optional runtimes. Maven's `-o` flag also puts Cargo in offline mode and requires the Rust dependencies to be cached. On a fresh clone, a build without `parser-wasm` uses the JavaScript fallback. The shell also selects `js-fallback` when GraalWasm is absent.
+Use `-Pall,parser-wasm` to include all optional runtimes alongside the Deno parser. Maven's `-o` flag also puts Cargo in offline mode and requires the Rust dependencies to be cached. On a fresh clone, a build without `parser-wasm` uses the JavaScript fallback. The shell also selects `js-fallback` when GraalWasm is absent.
 
 Run `runtime list` inside `tsh` to check the selected parser. With `deno_task_shell-wasm` version 0.33.3, a simple command accepts one redirection. Use `$VAR` or `"$VAR"` for variable expansion. The parser treats `${VAR}` as literal text.
 
@@ -187,11 +216,11 @@ Enter `Y` or press Enter to shut down, or `N` to keep the shell running.
 
 ## Docker
 
-Build from the repository root. The default image includes TBox and GraalJS. Set `MAVEN_PROFILES` to `java`, `python`, `wasm`, or `all` to include optional runtimes. [Dockerfile](Dockerfile)
+Build from the repository root. The default image uses `-Pall` (GraalJS, GraalWasm with coreutils, Espresso, and GraalPy). Set `MAVEN_PROFILES` to select a smaller subset such as `js`, `js,wasm`, or `js,java`. [Dockerfile](Dockerfile)
 
 ```sh
 docker build -t truffleshell .
-docker build --build-arg MAVEN_PROFILES=all -t truffleshell:all .
+docker build --build-arg MAVEN_PROFILES=js,wasm -t truffleshell:js-wasm .
 docker run --rm -it --init truffleshell
 ```
 
