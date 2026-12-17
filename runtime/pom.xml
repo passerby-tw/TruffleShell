@@ -29,13 +29,7 @@
       <artifactId>truffle-runtime</artifactId>
       <version>${graalvm.version}</version>
     </dependency>
-    <!-- Preloaded GraalJS runtime for TBox (init, tsh, ps, top, shutdown) and NodeLibs. -->
-    <dependency>
-      <groupId>org.graalvm.js</groupId>
-      <artifactId>js-language</artifactId>
-      <version>${graalvm.version}</version>
-    </dependency>
-    <!-- Compile-time only for Espresso substitutions; Espresso JARs are optional in lib/. -->
+    <!-- Compile-time only for Espresso substitutions; all language runtimes are optional in lib/. -->
     <dependency>
       <groupId>org.graalvm.espresso</groupId>
       <artifactId>espresso-language</artifactId>
@@ -58,7 +52,10 @@
               <filesets>
                 <fileset>
                   <directory>${project.build.outputDirectory}/META-INF/truffleshell/wasm</directory>
-                  <includes><include>deno_task_shell.wasm</include></includes>
+                  <includes>
+                    <include>deno_task_shell.wasm</include>
+                    <include>THIRD-PARTY-LICENSES.txt</include>
+                  </includes>
                 </fileset>
               </filesets>
             </configuration>
@@ -99,6 +96,11 @@
             <directory>${parser.wasm.target}/wasm32-unknown-unknown/release</directory>
             <targetPath>META-INF/truffleshell/wasm</targetPath>
             <includes><include>deno_task_shell.wasm</include></includes>
+          </resource>
+          <resource>
+            <directory>${project.basedir}/../parser-wasm</directory>
+            <targetPath>META-INF/truffleshell/wasm</targetPath>
+            <includes><include>THIRD-PARTY-LICENSES.txt</include></includes>
           </resource>
         </resources>
         <plugins>

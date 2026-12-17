@@ -126,7 +126,13 @@ public final class JVK implements AutoCloseable {
 
   public RuntimeProvider.Execution startInit(LaunchRequest request) {
     synchronized (processes) {
-      if (JavaScriptRuntime.isInitEntry(request.argv().get(0))) {
+      String entry = request.argv().get(0);
+      if (JavaScriptRuntime.isInitEntry(entry)) {
+        if (!JavaScriptRuntime.isAvailable()) {
+          throw new KernelException(
+              ErrorCode.RUNTIME_NOT_FOUND,
+              "JavaScript runtime is not installed; cannot boot " + entry);
+        }
         Path bootArtifact = request.classpath().isEmpty() ? bootstrap : request.classpath().get(0);
         var launch = provider.prepareJavaScriptSystem(JavaScriptRuntime.Role.INIT, request, bootArtifact);
         var process = processes.createInit(request);
@@ -139,6 +145,11 @@ public final class JVK implements AutoCloseable {
                 OutputStream.nullOutputStream()),
             bind(process.pid(), -1, false).forInit(this),
             launch);
+      }
+      if (!EspressoRuntime.isAvailable()) {
+        throw new KernelException(
+            ErrorCode.RUNTIME_NOT_FOUND,
+            "Java (Espresso) runtime is not installed; cannot boot " + entry);
       }
       var profile = runtimes.forLaunch(request.runtimeId());
       var process = processes.createInit(request);

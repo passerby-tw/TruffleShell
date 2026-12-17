@@ -69,7 +69,7 @@ public final class RuntimeProvider implements AutoCloseable {
       }
       return List.copyOf(supported);
     } catch (RuntimeException | LinkageError unavailable) {
-      return List.of("js");
+      return List.of();
     }
   }
 

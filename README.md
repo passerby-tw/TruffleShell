@@ -168,7 +168,7 @@ Maven downloads and checks the upstream archive's SHA-256 during packaging and c
 
 ### Build the Deno shell parser
 
-The [Rust parser bridge](parser-wasm/) includes its Cargo manifest and lockfile. The `parser-wasm` profile resolves the locked dependencies, compiles `deno_task_shell.wasm` under `runtime/target/`, and embeds it under `META-INF/truffleshell/wasm/` in the executable JAR. Install Cargo and the Rust `wasm32-unknown-unknown` target before using this profile.
+The repository contains the [Rust parser bridge](parser-wasm/), its Cargo manifest and lockfile, and [third-party MIT notices](parser-wasm/THIRD-PARTY-LICENSES.txt). The `parser-wasm` profile resolves the locked dependencies, compiles `deno_task_shell.wasm` under `runtime/target/`, and embeds both the WASM binary and its third-party notices under `META-INF/truffleshell/wasm/` in the executable JAR. Install Cargo and the Rust `wasm32-unknown-unknown` target before using this profile.
 
 ```sh
 rustup target add wasm32-unknown-unknown

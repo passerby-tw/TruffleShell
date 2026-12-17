@@ -55,10 +55,10 @@ public final class HostLauncher {
                 throw new KernelException(ErrorCode.CONFIG_ERROR,"runtime_dir.json discovery schema is not implemented");
             try(var kernel=new JVK(prepared.hostJavaHome(),bootstrap,new JVK.Frontend(true,new VirtualTerminalService.Size(80,24),System.out,System.err,8192),terminalLimit())) {
                 try(var console=new HostConsole(kernel.terminals(),() -> {var t=kernel.initialTerminal();return t==null?null:t.terminal();},System.in,diagnostics)) {
-                console.start();
                 var plan=prepared.boot();var argv=new ArrayList<String>();
                 argv.add(prepared.entryClass()+":"+plan.target());argv.addAll(plan.arguments());
                 var execution=kernel.startInit(new LaunchRequest("host",argv,plan.cwd(),plan.environment(),List.of(plan.artifact())));
+                console.start();
                 execution.cleanupCompletion().get();
                 var outcome=execution.process().await();
                 var stopped=kernel.requestShutdown(java.time.Duration.ofSeconds(10)).get();

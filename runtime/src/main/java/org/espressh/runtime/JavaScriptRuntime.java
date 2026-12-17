@@ -174,6 +174,18 @@ final class JavaScriptRuntime implements JvpRuntime {
   private Engine engine;
   private boolean closed;
 
+  static boolean isAvailable() {
+    try (Engine probe =
+        Engine.newBuilder()
+            .useSystemProperties(false)
+            .option("engine.WarnInterpreterOnly", "false")
+            .build()) {
+      return probe.getLanguages().containsKey(JS);
+    } catch (RuntimeException | LinkageError unavailable) {
+      return false;
+    }
+  }
+
   static boolean isInitEntry(String entry) {
     return TBOX_INIT_ENTRY.equals(entry) || LEGACY_INIT_ENTRY.equals(entry);
   }

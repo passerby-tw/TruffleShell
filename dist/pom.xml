@@ -16,8 +16,9 @@
     <coreutils.release>coreutils-${coreutils.version}-wasm32-wasip1</coreutils.release>
     <coreutils.sha256>675877faf730decf3c09b4c99c6e2a29c9bc3829806c9c0ce4ac5015bc4f8026</coreutils.sha256>
     <coreutils.download>${project.build.directory}/${coreutils.release}.tar.gz</coreutils.download>
+    <js.lib.artifacts>js-language,regex,icu4j,xz</js.lib.artifacts>
     <espresso.lib.artifacts>espresso-language,espresso-libs-resources,espresso-shared,truffle-nfi,truffle-nfi-libffi,truffle-nfi-panama,llvm-api,llvm-language,llvm-language-native,llvm-language-native-resources,llvm-language-nfi,antlr4</espresso.lib.artifacts>
-    <python.lib.artifacts>python-language,python-resources,xz,profiler-tool</python.lib.artifacts>
+    <python.lib.artifacts>python-language,python-resources,regex,icu4j,xz,profiler-tool,json</python.lib.artifacts>
   </properties>
   <dependencies>
     <dependency>
@@ -164,7 +165,7 @@
                   <mainClass>org.espressh.runtime.TruffleShell</mainClass>
                   <manifestEntries>
                     <Multi-Release>true</Multi-Release>
-                    <Class-Path>lib/wasm-language-${graalvm.version}.jar lib/espresso-language-${graalvm.version}.jar lib/espresso-libs-resources-${graalvm.version}.jar lib/espresso-shared-${graalvm.version}.jar lib/truffle-nfi-${graalvm.version}.jar lib/truffle-nfi-libffi-${graalvm.version}.jar lib/truffle-nfi-panama-${graalvm.version}.jar lib/llvm-api-${graalvm.version}.jar lib/llvm-language-${graalvm.version}.jar lib/llvm-language-native-${graalvm.version}.jar lib/llvm-language-native-resources-${graalvm.version}.jar lib/llvm-language-nfi-${graalvm.version}.jar lib/antlr4-${graalvm.version}.jar lib/python-language-${graalvm.version}.jar lib/python-resources-${graalvm.version}.jar lib/xz-${graalvm.version}.jar lib/profiler-tool-${graalvm.version}.jar</Class-Path>
+                    <Class-Path>lib/js-language-${graalvm.version}.jar lib/regex-${graalvm.version}.jar lib/icu4j-${graalvm.version}.jar lib/xz-${graalvm.version}.jar lib/wasm-language-${graalvm.version}.jar lib/espresso-language-${graalvm.version}.jar lib/espresso-libs-resources-${graalvm.version}.jar lib/espresso-shared-${graalvm.version}.jar lib/truffle-nfi-${graalvm.version}.jar lib/truffle-nfi-libffi-${graalvm.version}.jar lib/truffle-nfi-panama-${graalvm.version}.jar lib/llvm-api-${graalvm.version}.jar lib/llvm-language-${graalvm.version}.jar lib/llvm-language-native-${graalvm.version}.jar lib/llvm-language-native-resources-${graalvm.version}.jar lib/llvm-language-nfi-${graalvm.version}.jar lib/antlr4-${graalvm.version}.jar lib/python-language-${graalvm.version}.jar lib/python-resources-${graalvm.version}.jar lib/profiler-tool-${graalvm.version}.jar lib/json-${graalvm.version}.jar</Class-Path>
                   </manifestEntries>
                 </transformer>
               </transformers>
@@ -197,7 +198,7 @@
                 <phase>package</phase>
                 <goals><goal>copy-dependencies</goal></goals>
                 <configuration>
-                  <!-- The runtime JAR already provides the shared Graal stack and GraalJS. -->
+                  <!-- The runtime JAR provides only the language-neutral Graal/Truffle stack. -->
                   <includeArtifactIds>wasm-language</includeArtifactIds>
                   <includeTypes>jar</includeTypes>
                   <includeScope>provided</includeScope>
@@ -270,7 +271,7 @@
                 <phase>package</phase>
                 <goals><goal>copy-dependencies</goal></goals>
                 <configuration>
-                  <!-- The runtime JAR already provides the shared Graal stack, GraalJS, regex, and icu4j. -->
+                  <!-- The runtime JAR provides only the language-neutral Graal/Truffle stack. -->
                   <includeArtifactIds>${python.lib.artifacts}</includeArtifactIds>
                   <includeTypes>jar</includeTypes>
                   <includeScope>provided</includeScope>
@@ -284,10 +285,50 @@
     </profile>
     <profile>
       <id>js</id>
+      <dependencies>
+        <dependency>
+          <groupId>org.graalvm.js</groupId>
+          <artifactId>js-language</artifactId>
+          <version>${graalvm.version}</version>
+          <scope>provided</scope>
+        </dependency>
+      </dependencies>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-dependency-plugin</artifactId>
+            <version>3.8.1</version>
+            <executions>
+              <execution>
+                <id>copy-js-runtime</id>
+                <phase>package</phase>
+                <goals><goal>copy-dependencies</goal></goals>
+                <configuration>
+                  <!-- The runtime JAR provides only the language-neutral Graal/Truffle stack. -->
+                  <includeArtifactIds>${js.lib.artifacts}</includeArtifactIds>
+                  <includeTypes>jar</includeTypes>
+                  <includeScope>provided</includeScope>
+                  <outputDirectory>${espressh.distribution}/lib</outputDirectory>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
     </profile>
     <profile>
       <id>all</id>
+      <activation>
+        <activeByDefault>true</activeByDefault>
+      </activation>
       <dependencies>
+        <dependency>
+          <groupId>org.graalvm.js</groupId>
+          <artifactId>js-language</artifactId>
+          <version>${graalvm.version}</version>
+          <scope>provided</scope>
+        </dependency>
         <dependency>
           <groupId>org.graalvm.wasm</groupId>
           <artifactId>wasm-language</artifactId>
@@ -321,8 +362,8 @@
                 <phase>package</phase>
                 <goals><goal>copy-dependencies</goal></goals>
                 <configuration>
-                  <!-- The runtime JAR already provides the shared Graal stack, GraalJS, regex, and icu4j. -->
-                  <includeArtifactIds>wasm-language,${espresso.lib.artifacts},${python.lib.artifacts}</includeArtifactIds>
+                  <!-- The runtime JAR provides only the language-neutral Graal/Truffle stack. -->
+                  <includeArtifactIds>${js.lib.artifacts},wasm-language,${espresso.lib.artifacts},${python.lib.artifacts}</includeArtifactIds>
                   <includeTypes>jar</includeTypes>
                   <includeScope>provided</includeScope>
                   <outputDirectory>${espressh.distribution}/lib</outputDirectory>
