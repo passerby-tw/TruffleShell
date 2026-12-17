@@ -2,6 +2,8 @@
 
 TruffleShell runs JavaScript, Java, Python, and WebAssembly programs as managed processes in one JVM. TBox provides the `tsh>` shell on GraalJS. Install optional runtimes to run Java applications through Espresso, Python through GraalPy, and WASI utilities through GraalWasm.
 
+<img width="240" height="240" alt="truffleshell-icon-round" src="https://github.com/user-attachments/assets/464c6f93-94f2-4675-9023-38e2f147b984" />
+
 Each managed process, or JVP, has its own language Context and a logical PID. JVK coordinates startup, I/O, cancellation, and shutdown. VTS connects terminal frontends and routes input to the foreground process.
 
 ## Requirements
