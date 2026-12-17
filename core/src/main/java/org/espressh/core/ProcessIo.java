@@ -16,6 +16,8 @@ public record ProcessIo(InputStream in, OutputStream out, OutputStream err) impl
     public static ProcessIo borrowed(InputStream in, OutputStream out, OutputStream err) {
         return new ProcessIo(new FilterInputStream(in) { @Override public void close() {} }, shield(out), shield(err));
     }
+    /** Non-closing borrowed view (or forked BytePipe writer) for an inherited output stream. */
+    public static OutputStream borrowOutput(OutputStream out) { return shield(Objects.requireNonNull(out)); }
     private static OutputStream shield(OutputStream out) {
         OutputStream pipeWriter = BytePipe.borrowWriter(out);
         if (pipeWriter != null) return pipeWriter;

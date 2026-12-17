@@ -1,5 +1,6 @@
 package org.espressh.runtime;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -10,6 +11,7 @@ import java.util.function.LongConsumer;
 import java.util.function.Supplier;
 import org.espressh.core.*;
 import org.graalvm.polyglot.Value;
+import org.graalvm.polyglot.io.ProcessHandler;
 import org.graalvm.polyglot.proxy.*;
 
 /** Caller-bound projection of JVK's public process interface. Never exports Kernel objects. */
@@ -33,6 +35,7 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
   private volatile Supplier<Map<String,String>> environmentSnapshot;
   private Runnable processIoAbort = () -> {};
   private final Set<ManagedProcessEndpoint> processEndpoints = ConcurrentHashMap.newKeySet();
+  private final Set<ManagedPythonProcess> pythonProcesses = ConcurrentHashMap.newKeySet();
 
   long terminalId() {
     return terminal;
@@ -42,6 +45,8 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
   private final Set<GuestTerminalEndpoint> frontends = ConcurrentHashMap.newKeySet();
 
   JvkProcessApi forTerminals(JVK owner) { terminalKernel = owner; processKernel = owner; return this; }
+
+  JvkProcessApi forManagedProcesses(JVK owner) { processKernel = owner; return this; }
 
   void bindProcessIo(ProcessIo io, Supplier<Map<String,String>> environment) {
     effectiveIo = io;
@@ -455,6 +460,10 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
           var childApi = new JvkProcessApi(table, provider, profiles, vts,
               foregroundChild || shutdown ? terminal : -1, child.pid(), nested);
           if (!script && !tboxApplet && terminalKernel != null) childApi.forTerminals(terminalKernel);
+          if (entry.equals(RuntimeProvider.PYTHON_ENTRY)) {
+            JVK childKernel = processKernel != null ? processKernel : kernel;
+            if (childKernel != null) childApi.forManagedProcesses(childKernel);
+          }
           if (outputApplet) {
             // The same distribution applet retains its shell's read-only process view.
             // This does not grant terminal input, foreground, spawn, kill or shutdown authority.
@@ -571,6 +580,104 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
     } catch (ExecutionException failure) {
       throw new KernelException(ErrorCode.START_FAILED, "Child cleanup failed for PID " + pid,
           failure.getCause());
+    }
+  }
+
+  ProcessHandler pythonProcessHandler(Path callerExecutable) {
+    if (processKernel == null || callerExecutable == null) return null;
+    return cmd -> startPythonSubprocess(cmd, callerExecutable);
+  }
+
+  private Process startPythonSubprocess(ProcessHandler.ProcessCommand cmd, Path callerExecutable)
+      throws IOException {
+    synchronized (this) {
+      processAuthorized();
+      if (processKernel == null || effectiveIo == null)
+        throw new IOException("Managed Python subprocess service is unavailable");
+      List<String> command = cmd.getCommand();
+      if (command == null || command.size() < 2)
+        throw new IOException("Managed Python subprocess requires --version, -c, or a .py script");
+      for (String arg : command) {
+        if (arg == null || arg.indexOf('\0') >= 0)
+          throw new IOException("Invalid subprocess argument");
+      }
+      Path callerCwd = table.inspect(caller).request().cwd();
+      String dir = cmd.getDirectory();
+      Path cwd;
+      try {
+        cwd = (dir == null || dir.isEmpty()) ? callerCwd : callerCwd.resolve(dir).normalize();
+      } catch (java.nio.file.InvalidPathException invalid) {
+        throw new IOException("Invalid subprocess working directory: " + dir, invalid);
+      }
+      if (!Files.isDirectory(cwd)) throw new IOException("Not a directory: " + cwd);
+      Path requested;
+      try {
+        requested = cwd.resolve(command.get(0)).toAbsolutePath().normalize();
+      } catch (java.nio.file.InvalidPathException invalid) {
+        throw new IOException("Invalid subprocess executable: " + command.get(0), invalid);
+      }
+      if (!requested.equals(callerExecutable.toAbsolutePath().normalize()))
+        throw new IOException(
+            "Only the current managed Python launcher is supported: " + command.get(0));
+      Map<String, String> env = new LinkedHashMap<>();
+      Map<String, String> rawEnv = cmd.getEnvironment();
+      if (rawEnv != null) {
+        for (var entry : rawEnv.entrySet()) {
+          String k = entry.getKey(), v = entry.getValue();
+          if (k == null || v == null || k.isEmpty() || k.indexOf('=') >= 0
+              || k.indexOf('\0') >= 0 || v.indexOf('\0') >= 0)
+            throw new IOException("Invalid subprocess environment entry");
+          env.put(k, v);
+        }
+      }
+      ProcessHandler.Redirect inR = cmd.getInputRedirect();
+      ProcessHandler.Redirect outR = cmd.getOutputRedirect();
+      ProcessHandler.Redirect errR = cmd.getErrorRedirect();
+      if ((inR != ProcessHandler.Redirect.PIPE && inR != ProcessHandler.Redirect.INHERIT)
+          || (outR != ProcessHandler.Redirect.PIPE && outR != ProcessHandler.Redirect.INHERIT)
+          || (errR != ProcessHandler.Redirect.PIPE && errR != ProcessHandler.Redirect.INHERIT))
+        throw new IOException("Unsupported subprocess stream redirect");
+      boolean pipeIn = inR == ProcessHandler.Redirect.PIPE;
+      boolean pipeOut = outR == ProcessHandler.Redirect.PIPE;
+      boolean merged = pipeOut && cmd.isRedirectErrorStream();
+      boolean pipeErr = !merged && errR == ProcessHandler.Redirect.PIPE;
+      var argv = new ArrayList<String>(command.size());
+      argv.add(RuntimeProvider.PYTHON_ENTRY);
+      argv.addAll(command.subList(1, command.size()));
+      var childRequest = new LaunchRequest(
+          RuntimeProvider.PYTHON_ENTRY, List.copyOf(argv), cwd, env, List.of());
+      JvpRuntime.Launch launch;
+      try {
+        launch = provider.preparePython(childRequest, pid -> {}, pid -> {}, pid -> {});
+      } catch (KernelException invalid) {
+        throw new IOException(invalid.getMessage(), invalid);
+      }
+      if (launch instanceof PythonRuntime.Launch py
+          && py.invocation().mode() == PythonRuntime.Mode.REPL)
+        throw new IOException("Managed Python subprocess does not support REPL mode");
+      synchronized (table) {
+        processAuthorized();
+        var child = table.spawn(caller, childRequest);
+        ManagedPythonProcess.Pipes pipes = null;
+        try {
+          pipes = new ManagedPythonProcess.Pipes(pipeIn, pipeOut, pipeErr, merged);
+          var childApi = new JvkProcessApi(table, provider, profiles, vts, -1, child.pid(), false)
+              .forManagedProcesses(processKernel);
+          childApi.processIoAbort = pipes::abort;
+          var execution = provider.start(child, null, pipes.childIo(effectiveIo), childApi, launch);
+          var proc = new ManagedPythonProcess(this, child, execution, pipes);
+          children.put(child.pid(), execution.cleanupCompletion());
+          pythonProcesses.add(proc);
+          execution.cleanupCompletion().thenRun(() -> pythonProcesses.remove(proc));
+          return proc;
+        } catch (RuntimeException | Error failure) {
+          if (pipes != null) pipes.abort();
+          if (!child.state().terminal())
+            child.confirm(
+                ProcessOutcome.failed(ErrorCode.START_FAILED, "Managed Python subprocess failed"));
+          throw failure;
+        }
+      }
     }
   }
 
@@ -831,6 +938,7 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
     closeFuture.complete(null);
     try {
       for (var endpoint : processEndpoints) endpoint.ownerClosed();
+      for (var proc : pythonProcesses) proc.ownerClosed();
       for (var frontend : frontends) frontend.ownerClosed();
       frontends.clear();
       if (w != null) w.close();
@@ -844,6 +952,7 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
         }
       }
       processEndpoints.clear();
+      pythonProcesses.clear();
       ownedCleanup.complete(null);
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();

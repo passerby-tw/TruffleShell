@@ -143,7 +143,9 @@ tsh> python script.py
 tsh> unset VIRTUAL_ENV
 ```
 
-TruffleShell validates `pyvenv.cfg` and `lib/python3.13/site-packages`. The environment must disable `include-system-site-packages`. Native extensions, `pip`, virtual environment creation, and subprocess launch are outside the current Python command scope.
+TruffleShell validates `pyvenv.cfg` and `lib/python3.13/site-packages`. The environment must disable `include-system-site-packages`.
+
+Python scripts and the REPL can also spawn child Python JVPs through standard `subprocess` (`[sys.executable, "--version" | "-c" | "<script.py>", ...]`). JVK intercepts process creation through a caller-bound Truffle `ProcessHandler`, never launches host OS processes, connects piped streams with bounded 64 KiB `BytePipe` channels (supporting `PIPE`, `INHERIT`, merged `stderr=STDOUT`, timeouts, `kill()`, and Ctrl-C), and stops owned children on parent exit or shutdown. Host executables (such as `/bin/true` or `/usr/bin/python3`), native extensions, `pip`, and virtual environment creation are outside the current Python command scope. For `subprocess` calls, use `stdout=PIPE` to capture output; the GraalPy Java POSIX backend currently treats an open file or `DEVNULL` passed as `stdout` as inherited output ([GraalPy issue #1445](https://github.com/oracle/graalpython/issues/1445)).
 
 ## Run WebAssembly and coreutils
 
@@ -229,7 +231,7 @@ To access files in the current host directory, mount it at `/workspace`.
 ```sh
 docker run --rm -it --init \
   --mount "type=bind,source=$(pwd),target=/workspace" \
-  truffleshell:all
+  truffleshell
 ```
 
 The container starts `tsh` in `/workspace` as the `truffleshell` user with UID 1000. Mounted files need permissions appropriate for that user. The image is configured for CLI use.
@@ -258,6 +260,7 @@ Use the same host JDK build, executable JAR, runtime dependencies, and JVM setti
 | [core](core/) | Process lifecycle, runtime policy, and VTS |
 | [guest-bootstrap](guest-bootstrap/) | Java guest API provider, I/O, and AWT adapters |
 | [runtime](runtime/) | Host launcher, runtime adapters, and [TBox](runtime/src/main/resources/META-INF/truffleshell/tbox/) |
+| [parser-wasm](parser-wasm/) | Optional Rust-to-WASM Deno shell parser bridge |
 | [dist](dist/) | Executable JAR assembly and optional runtime profiles |
 
 Apps that use JVK features can depend on `jvk-api` with Maven `provided` scope. TruffleShell supplies the API and its guest provider at runtime. `JvkSystem.runApplet` is deprecated. Use `spawn` followed by `waitOutcome` for new managed launches.

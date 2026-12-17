@@ -23,6 +23,7 @@ import org.graalvm.polyglot.PolyglotAccess;
 import org.graalvm.polyglot.PolyglotException;
 import org.graalvm.polyglot.Source;
 import org.graalvm.polyglot.io.IOAccess;
+import org.graalvm.polyglot.io.ProcessHandler;
 
 /**
  * Optional GraalPy runtime ({@code jvk-python}) implementing {@link JvpRuntime}. Execution,
@@ -97,6 +98,7 @@ final class PythonRuntime implements JvpRuntime {
       """, "<espressh-python>").internal(true).buildLiteral();
 
   private Engine engine;
+  private Launcher launcher;
   private boolean closed;
 
   @Override
@@ -131,23 +133,40 @@ final class PythonRuntime implements JvpRuntime {
   public synchronized void close() {
     if (closed) return;
     closed = true;
-    if (engine != null) {
-      engine.close();
-      engine = null;
+    try {
+      if (engine != null) {
+        engine.close();
+        engine = null;
+      }
+    } finally {
+      if (launcher != null) {
+        try {
+          launcher.close();
+        } finally {
+          launcher = null;
+        }
+      }
     }
   }
 
-  Launch prepare(
+  synchronized Launch prepare(
       Invocation invocation,
       LongConsumer attachForeground,
       LongConsumer interruptInput,
       LongConsumer clearInterrupt) {
-    return new Launch(engine(), invocation, attachForeground, interruptInput, clearInterrupt);
+    Engine shared = engine();
+    if (launcher == null) {
+      launcher = Launcher.open();
+    }
+    Path executable =
+        invocation.venv() != null ? invocation.venv().executable() : launcher.executable();
+    return new Launch(shared, invocation, executable, attachForeground, interruptInput, clearInterrupt);
   }
 
   final class Launch implements JvpRuntime.Launch {
     private final Engine sharedEngine;
     private final Invocation invocation;
+    private final Path executable;
     private final LongConsumer attachForeground;
     private final LongConsumer interruptInput;
     private final LongConsumer clearInterrupt;
@@ -158,14 +177,20 @@ final class PythonRuntime implements JvpRuntime {
     Launch(
         Engine sharedEngine,
         Invocation invocation,
+        Path executable,
         LongConsumer attachForeground,
         LongConsumer interruptInput,
         LongConsumer clearInterrupt) {
       this.sharedEngine = sharedEngine;
       this.invocation = invocation;
+      this.executable = executable;
       this.attachForeground = attachForeground;
       this.interruptInput = interruptInput;
       this.clearInterrupt = clearInterrupt;
+    }
+
+    Invocation invocation() {
+      return invocation;
     }
 
     @Override
@@ -175,7 +200,10 @@ final class PythonRuntime implements JvpRuntime {
 
     @Override
     public Context create(ProcessRecord process, ProcessIo io, Object sys) {
-      return PythonRuntime.create(sharedEngine, invocation, process.request(), io);
+      ProcessHandler pythonProcesses =
+          sys instanceof JvkProcessApi api ? api.pythonProcessHandler(executable) : null;
+      return PythonRuntime.create(
+          sharedEngine, invocation, process.request(), io, executable, pythonProcesses);
     }
 
     @Override
@@ -234,6 +262,61 @@ final class PythonRuntime implements JvpRuntime {
   record Venv(Path root, Path executable) {}
 
   record Invocation(Mode mode, String source, List<String> argv, Venv venv) {}
+
+  /** Provider-owned executable path marker so sys.executable is valid without a venv. Never executed by Host OS. */
+  static final class Launcher implements AutoCloseable {
+    private final Path directory;
+    private final Path executable;
+
+    private Launcher(Path directory, Path executable) {
+      this.directory = directory;
+      this.executable = executable;
+    }
+
+    static Launcher open() {
+      Path dir = null;
+      try {
+        dir = Files.createTempDirectory("truffleshell-python-");
+        Path bin = Files.createDirectory(dir.resolve("bin"));
+        Path exe = bin.resolve("python");
+        Files.writeString(exe, "#!/bin/false\n", StandardCharsets.UTF_8);
+        if (!exe.toFile().setExecutable(true, false))
+          throw new IOException("Cannot mark Python launcher executable: " + exe);
+        return new Launcher(dir, exe.toAbsolutePath().normalize());
+      } catch (IOException | RuntimeException failure) {
+        if (dir != null) deleteQuietly(dir);
+        throw new KernelException(
+            ErrorCode.START_FAILED, "Cannot prepare managed Python launcher path", failure);
+      }
+    }
+
+    Path executable() {
+      return executable;
+    }
+
+    @Override
+    public void close() {
+      try {
+        Files.deleteIfExists(executable);
+        Files.deleteIfExists(executable.getParent());
+        Files.deleteIfExists(directory);
+      } catch (IOException failure) {
+        throw new KernelException(
+            ErrorCode.RESOURCE_CLOSED,
+            "Cannot remove owned Python launcher directory: " + directory,
+            failure);
+      }
+    }
+
+    private static void deleteQuietly(Path dir) {
+      try {
+        Files.deleteIfExists(dir.resolve("bin").resolve("python"));
+        Files.deleteIfExists(dir.resolve("bin"));
+        Files.deleteIfExists(dir);
+      } catch (IOException ignored) {
+      }
+    }
+  }
 
   static Invocation parse(LaunchRequest request) {
     List<String> words = request.argv().subList(1, request.argv().size());
@@ -344,7 +427,13 @@ final class PythonRuntime implements JvpRuntime {
     }
   }
 
-  static Context create(Engine engine, Invocation invocation, LaunchRequest request, ProcessIo io) {
+  static Context create(
+      Engine engine,
+      Invocation invocation,
+      LaunchRequest request,
+      ProcessIo io,
+      Path executable,
+      ProcessHandler processHandler) {
     // The VT input queue also serves the parent shell after Python exits.
     var input = new FilterInputStream(io.in()) {
       @Override public int read(byte[] buffer, int offset, int length) throws IOException {
@@ -355,13 +444,14 @@ final class PythonRuntime implements JvpRuntime {
       @Override public void close() {}
     };
     boolean mountVenv = invocation.venv() != null && invocation.mode() != Mode.VERSION;
+    boolean allowSubprocess = processHandler != null && invocation.mode() != Mode.VERSION;
     var builder = Context.newBuilder(PYTHON)
         .engine(engine)
         .allowExperimentalOptions(true)
         .allowIO(IOAccess.ALL)
         .allowCreateThread(true)
         .allowNativeAccess(false)
-        .allowCreateProcess(false)
+        .allowCreateProcess(allowSubprocess)
         .allowHostAccess(HostAccess.EXPLICIT)
         .allowHostClassLoading(false)
         .allowHostClassLookup(name -> false)
@@ -383,10 +473,14 @@ final class PythonRuntime implements JvpRuntime {
         .option("python.UnbufferedIO", "true")
         .option("python.StandardStreamEncoding", "utf-8")
         .option("python.TerminalIsInteractive", Boolean.toString(invocation.mode() == Mode.REPL));
+    if (allowSubprocess) {
+      builder.processHandler(processHandler);
+    }
+    if (executable != null) {
+      builder.option("python.Executable", executable.toString());
+    }
     if (mountVenv) {
-      builder
-          .option("python.Executable", invocation.venv().executable().toString())
-          .option("python.ForceImportSite", "true");
+      builder.option("python.ForceImportSite", "true");
     }
     return builder.build();
   }

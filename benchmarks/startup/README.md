@@ -28,10 +28,10 @@ java -jar target/startup-benchmark.jar host-process 30
 
 ## Run inside TruffleShell
 
-Build and start the Java-enabled distribution from the repository root:
+Build and start the distribution from the repository root (the default build includes all runtimes; use `-Pjs,java` for JavaScript and Java only):
 
 ```sh
-mvn -Pjava clean package
+mvn clean package
 java -jar dist/target/truffleshell/truffleshell.jar
 ```
 
@@ -71,6 +71,22 @@ does not by itself prove that the Guest benchmark completed.
 - External JVM and managed JVP startup have different lifecycle costs. This
   sequential no-op benchmark does not measure application throughput, parallel
   scaling, or memory isolation, and does not assume a particular fork/exec backend.
+
+## Python subprocess startup benchmark
+
+`StartupBenchmark.py` runs the same standard-library `subprocess` workload (`[sys.executable, "-c", "print('STARTUP_CHILD_OK')"]` with `stdout=PIPE`, `stderr=STDOUT`) on a standalone Python interpreter or inside TruffleShell.
+
+Run on the host:
+
+```sh
+python3 benchmarks/startup/StartupBenchmark.py standalone 30
+```
+
+Run inside TruffleShell (default build or `-Pjs,python`) at the `tsh>` prompt:
+
+```text
+python benchmarks/startup/StartupBenchmark.py managed 30
+```
 
 ## Runtime phase diagnostics
 
