@@ -20,6 +20,21 @@ const BUILTINS = new Set([
   "exit",
 ]);
 
+const STATEFUL_BUILTINS = new Set([
+  "cd",
+  "set",
+  "export",
+  "unset",
+  "alias",
+  "unalias",
+  "kill",
+  "shutdown",
+  "jobs",
+  "wait",
+  "runtime",
+  "exit",
+]);
+
 const COREUTILS_APPLETS = new Set([
   "[",
   "arch",
@@ -373,7 +388,11 @@ function runBuiltin(words, cmd, isAsync) {
     const body = words[1].slice(eq + 1).trim();
     if (!IDENTIFIER_RE.test(key) || !body) throw unavailableError("alias NAME='managed invocation'");
     const parsed = parseLine(body);
-    if (parsed.items.length !== 1 || parsed.items[0].command.wordParts.length === 0) {
+    if (
+      parsed.items.length !== 1 ||
+      (parsed.items[0].stages && parsed.items[0].stages.length !== 1) ||
+      parsed.items[0].command.wordParts.length === 0
+    ) {
       throw unavailableError("alias NAME='managed invocation'");
     }
     aliases.set(
@@ -615,6 +634,61 @@ function resolveManagedCommand(words, cmd, isAsync) {
   return buildRequest(runtime, argv, cp, cmd);
 }
 
+function resolveStageCommand(stage, isLastStage) {
+  const rawWords = stage.wordParts.map((parts) => expandWord(parts, lookupVar));
+  const words = expandAliases(rawWords);
+  if (words.length === 0) {
+    throw configError("Empty pipeline stage");
+  }
+  const resolvedCmd = {
+    words,
+    stdout: stage.stdout
+      ? { path: expandWord(stage.stdout.pathParts, lookupVar), append: stage.stdout.append }
+      : null,
+    stderr: stage.stderr
+      ? { path: expandWord(stage.stderr.pathParts, lookupVar), append: stage.stderr.append }
+      : null,
+    redirected: stage.redirected,
+  };
+  if (resolvedCmd.stdout && !resolvedCmd.stdout.path) {
+    throw configError("Redirection path must not be empty");
+  }
+  if (resolvedCmd.stderr && !resolvedCmd.stderr.path) {
+    throw configError("Redirection path must not be empty");
+  }
+  if (!isLastStage && resolvedCmd.redirected) {
+    throw configError("Only the last pipeline stage may redirect output");
+  }
+  const first = words[0];
+  if (STATEFUL_BUILTINS.has(first)) {
+    throw configError(`Stateful builtin cannot run in a pipeline: ${first}`);
+  }
+  if (first === "echo" || first === "pwd") {
+    throw unavailableError(
+      `COMMAND_NOT_AVAILABLE: Builtin ${first} has no managed pipeline entry`
+    );
+  }
+  if (first === "ps") {
+    if (words.length !== 1) throw configError("ps does not accept arguments");
+    return buildRequest(shellRuntime, ["tbox:ps"], bootClasspath, resolvedCmd);
+  }
+  if (
+    first === "tsh" ||
+    first === "tbox:tsh" ||
+    first === "js:tsh" ||
+    first === "esh" ||
+    first === "js:esh" ||
+    first === "tbox:shutdown"
+  ) {
+    throw configError(`Terminal lifecycle target cannot run in a pipeline: ${first}`);
+  }
+  const req = resolveManagedCommand(words, resolvedCmd, false);
+  if (req === null) {
+    throw configError(`Builtin cannot run in a pipeline: ${first}`);
+  }
+  return req;
+}
+
 while (true) {
   sys.writeOut("tsh> ");
   const input = sys.readLine();
@@ -639,6 +713,37 @@ while (true) {
         continue;
       }
       try {
+        const stages = item.stages || [item.command];
+        if (stages.length > 1) {
+          if (item.isAsync) {
+            throw configError("Background pipelines (&) are not supported in M1");
+          }
+          const stageRequests = [];
+          for (let sIdx = 0; sIdx < stages.length; sIdx++) {
+            stageRequests.push(resolveStageCommand(stages[sIdx], sIdx === stages.length - 1));
+          }
+          const handle = sys.startPipeline({
+            stages: stageRequests,
+            stdinBytes: null,
+            stdoutMode: "inherit",
+            stderrMode: "inherit",
+            maxCaptureBytes: 16 * 1024 * 1024,
+            foreground: true,
+          });
+          const res = handle.waitResult();
+          if (res.error) {
+            const errMsg = res.message ? String(res.message) : String(res.error);
+            if (errMsg.includes("SOURCE_CLOSED: caller stopped")) {
+              throw new Error(errMsg);
+            }
+            sys.writeErr(`COMMAND_FAILED: ${res.error}${res.message ? ": " + res.message : ""}\n`);
+            lastStatus = 1;
+          } else {
+            lastStatus = Number(res.exitCode ?? 0);
+          }
+          prevConnector = item.connector;
+          continue;
+        }
         const rawWords = item.command.wordParts.map((parts) => expandWord(parts, lookupVar));
         const words = expandAliases(rawWords);
         if (words.length === 0) {

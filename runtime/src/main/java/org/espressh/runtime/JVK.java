@@ -16,6 +16,7 @@ public final class JVK implements AutoCloseable {
   private final VirtualTerminalService terminals;
   private final ShutdownCoordinator shutdown = new ShutdownCoordinator(processes);
   private final Map<Long, RuntimeProvider.Execution> executions = new ConcurrentHashMap<>();
+  private final Map<Long, Runnable> pipelineInterrupts = new ConcurrentHashMap<>();
   private final Map<Long, Long> terminalOwners = new ConcurrentHashMap<>();
   private final Map<Long, VirtualTerminalService.CloseIntent> terminalCloses =
       new ConcurrentHashMap<>();
@@ -468,8 +469,22 @@ public final class JVK implements AutoCloseable {
         processes, provider, runtimes::forLaunch, terminals, terminal, caller, allowed).forTerminals(this);
   }
 
+  void dispatchPipelineStop(Runnable action) {
+    controls.execute(action);
+  }
+
+  void registerPipelineInterrupt(long foregroundPid, Runnable cancel) {
+    pipelineInterrupts.put(foregroundPid, cancel);
+  }
+
+  void unregisterPipelineInterrupt(long foregroundPid, Runnable cancel) {
+    pipelineInterrupts.remove(foregroundPid, cancel);
+  }
+
   private Runnable captureInterrupt(long pid) {
     // Called under VTS: only concurrent-map/volatile identity reads, never ProcessTable or Guest code.
+    Runnable pipelineCancel = pipelineInterrupts.get(pid);
+    if (pipelineCancel != null) return () -> controls.execute(pipelineCancel);
     var execution = executions.get(pid);
     if (execution == null) return () -> {};
     Runnable runtimeInterrupt = execution.runtimeInterrupt();

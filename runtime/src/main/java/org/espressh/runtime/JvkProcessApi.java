@@ -36,6 +36,7 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
   private Runnable processIoAbort = () -> {};
   private final Set<ManagedProcessEndpoint> processEndpoints = ConcurrentHashMap.newKeySet();
   private final Set<ManagedPythonProcess> pythonProcesses = ConcurrentHashMap.newKeySet();
+  private final Set<ManagedPipeline> activePipelines = ConcurrentHashMap.newKeySet();
 
   long terminalId() {
     return terminal;
@@ -54,6 +55,10 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
   }
 
   void unblockProcessIo() { processIoAbort.run(); }
+
+  boolean isClosing() { return closed || closeFuture.isDone(); }
+
+  void pipelineFinished(ManagedPipeline pipeline) { activePipelines.remove(pipeline); }
 
   CompletableFuture<Void> ownerClosedFuture() { return closeFuture.copy(); }
 
@@ -396,6 +401,245 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
       if (pid == caller) throw denied("Use exit for the current shell");
       return kernel.kill(pid);
     }
+  }
+
+  /** Internal shell-only pipeline entry (v0.2 M1); not exposed on public jvk-api or guest sys. */
+  ProxyObject startPipeline(Value specValue) {
+    ManagedPipeline.Spec spec = parsePipelineSpec(specValue);
+    return startPipeline(spec).handle();
+  }
+
+  ManagedPipeline startPipeline(ManagedPipeline.Spec spec) {
+    return startPipeline(spec, null);
+  }
+
+  ManagedPipeline startPipeline(
+      ManagedPipeline.Spec spec, ManagedPipeline.StageStarter customStarter) {
+    synchronized (this) {
+      processAuthorized();
+      if (!shellCaller) {
+        throw denied("Pipeline execution requires shell authority");
+      }
+      if (spec.foreground()) {
+        if (terminal < 0 || vts.foreground(terminal) != caller || vts.closing(terminal)) {
+          throw denied("Foreground pipeline requires the running foreground shell");
+        }
+      }
+      var effectiveOutput = effectiveIo;
+      if (!spec.foreground() && effectiveOutput == null) {
+        throw denied("Caller IO is not initialized");
+      }
+      List<LaunchRequest> rawStages = spec.stages();
+      int n = rawStages.size();
+      List<ManagedPipeline.PreparedStage> preparedStages = new ArrayList<>(n);
+      String ownerDispatcher = shellDispatcher;
+      for (int i = 0; i < n; i++) {
+        LaunchRequest req = rawStages.get(i);
+        if (i < n - 1 && req.redirectsOutput()) {
+          throw new KernelException(
+              ErrorCode.CONFIG_ERROR, "Only the last pipeline stage may redirect output");
+        }
+        preparedStages.add(preparePipelineStage(req, n, ownerDispatcher));
+      }
+      processAuthorized();
+      if (spec.foreground() && (vts.foreground(terminal) != caller || vts.closing(terminal))) {
+        throw denied("Foreground pipeline requires the running foreground shell");
+      }
+      JVK childKernel = processKernel != null ? processKernel : kernel;
+      ManagedPipeline.StageStarter starter =
+          customStarter != null
+              ? customStarter
+              : (idx, rec, stage, io, childApi) ->
+                  provider.start(rec, stage.launch() == null ? stage.profile() : null, io, childApi, stage.launch());
+      ManagedPipeline pipeline =
+          ManagedPipeline.start(
+              this,
+              kernel,
+              vts,
+              caller,
+              spec.foreground() ? terminal : -1L,
+              effectiveOutput,
+              spec,
+              preparedStages,
+              table,
+              (idx, pid) -> {
+                var stage = preparedStages.get(idx);
+                var childApi =
+                    new JvkProcessApi(
+                        table,
+                        provider,
+                        profiles,
+                        vts,
+                        spec.foreground() ? terminal : -1L,
+                        pid,
+                        false);
+                if (stage.tboxReadOnly()) {
+                  childApi.appletInspection = true;
+                  childApi.kernel = kernel;
+                } else if (stage.python()) {
+                  if (childKernel != null) childApi.forManagedProcesses(childKernel);
+                } else if (stage.launch() == null && terminalKernel != null) {
+                  childApi.forTerminals(terminalKernel);
+                }
+                return childApi;
+              },
+              (idx, rec, stage, io, childApi) -> {
+                var exec = starter.start(idx, rec, stage, io, childApi);
+                children.put(rec.pid(), exec.cleanupCompletion());
+                return exec;
+              });
+      activePipelines.add(pipeline);
+      return pipeline;
+    }
+  }
+
+  private ManagedPipeline.PreparedStage preparePipelineStage(
+      LaunchRequest request, int totalStages, String ownerDispatcher) {
+    String entry = request.argv().get(0);
+    if (JavaScriptRuntime.isInitEntry(entry)) {
+      throw denied(entry + " is reserved for PID 1");
+    }
+    if (JavaScriptRuntime.isShellEntry(entry)
+        || JavaScriptRuntime.TBOX_SHUTDOWN_ENTRY.equals(entry)
+        || (!ownerDispatcher.isEmpty()
+            && (entry.equals(ownerDispatcher + ":tsh")
+                || entry.equals(ownerDispatcher + ":esh")
+                || entry.equals(ownerDispatcher + ":shutdown")))) {
+      throw new KernelException(
+          ErrorCode.CONFIG_ERROR, "Terminal lifecycle target cannot run in a pipeline: " + entry);
+    }
+    boolean python = entry.equals(RuntimeProvider.PYTHON_ENTRY);
+    boolean wasm = entry.equals(RuntimeProvider.WASM_ENTRY);
+    boolean js = entry.equals(RuntimeProvider.JAVASCRIPT_ENTRY);
+    if (python || wasm || js) {
+      String language = python ? "Python" : wasm ? "WebAssembly" : "JavaScript";
+      if (!request.classpath().isEmpty()
+          || !request.runtimeId().equals(table.inspect(caller).request().runtimeId())) {
+        throw new KernelException(
+            ErrorCode.CONFIG_ERROR, language + " takes no Java runtime or classpath");
+      }
+      LaunchRequest normalized =
+          new LaunchRequest(
+              entry,
+              request.argv(),
+              request.cwd(),
+              request.environment(),
+              List.of(),
+              request.stdoutPath(),
+              request.stdoutAppend(),
+              request.stderrPath(),
+              request.stderrAppend());
+      JvpRuntime.Launch launch;
+      if (js) {
+        launch = provider.prepareJavaScript(normalized, null);
+      } else if (wasm) {
+        launch = provider.prepareWasm(normalized, null);
+      } else {
+        launch = provider.preparePython(normalized, null, pid -> {}, pid -> {});
+        if (totalStages > 1
+            && launch instanceof PythonRuntime.Launch py
+            && py.invocation().mode() == PythonRuntime.Mode.REPL) {
+          throw new KernelException(
+              ErrorCode.CONFIG_ERROR, "Python REPL cannot run in a multi-stage pipeline");
+        }
+      }
+      return new ManagedPipeline.PreparedStage(normalized, null, launch, false, python);
+    }
+    if (JavaScriptRuntime.isTboxAppletEntry(entry)) {
+      boolean distribution =
+          allowed
+              && kernel != null
+              && !ownerDispatcher.isEmpty()
+              && ("tbox".equals(ownerDispatcher) || "js".equals(ownerDispatcher))
+              && kernel.sameDistribution(shellClasspath, request);
+      if (!distribution) {
+        throw denied(entry + " requires TBox shell authority");
+      }
+      var launch = provider.prepareTboxApplet(request, request.classpath().get(0), null);
+      return new ManagedPipeline.PreparedStage(request, null, launch, true, false);
+    }
+    // Java (Espresso) stage
+    if (!EspressoRuntime.isAvailable()) {
+      throw new KernelException(
+          ErrorCode.COMMAND_NOT_AVAILABLE, "Espresso (Java) runtime is not installed");
+    }
+    var prepared =
+        allowed && kernel != null
+            ? kernel.prepareLaunch(request)
+            : JavaInvocation.prepare(
+                request,
+                this::profile,
+                home -> {
+                  throw denied("Guest JavaHome selection requires JVK authority");
+                });
+    return new ManagedPipeline.PreparedStage(
+        prepared.request(), prepared.profile(), null, false, false);
+  }
+
+  private ManagedPipeline.Spec parsePipelineSpec(Value value) {
+    if (value == null || !value.hasMembers()) {
+      throw new KernelException(ErrorCode.CONFIG_ERROR, "Pipeline spec must be an object");
+    }
+    Value stagesVal = value.getMember("stages");
+    if (stagesVal == null || !stagesVal.hasArrayElements() || stagesVal.getArraySize() <= 0) {
+      throw new KernelException(
+          ErrorCode.CONFIG_ERROR, "Pipeline spec requires a non-empty stages array");
+    }
+    long count = stagesVal.getArraySize();
+    if (count > 64) {
+      throw new KernelException(ErrorCode.CONFIG_ERROR, "Pipeline stage count exceeds limit (64)");
+    }
+    List<LaunchRequest> stages = new ArrayList<>((int) count);
+    for (long i = 0; i < count; i++) {
+      stages.add(snapshot(stagesVal.getArrayElement(i)));
+    }
+    byte[] stdinBytes = null;
+    Value stdinVal = value.getMember("stdinBytes");
+    if (stdinVal != null && !stdinVal.isNull()) {
+      if (stdinVal.isString()) {
+        stdinBytes = stdinVal.asString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      } else if (stdinVal.hasArrayElements()) {
+        long len = stdinVal.getArraySize();
+        if (len > ManagedPipeline.MAX_CAPTURE_BYTES_LIMIT) {
+          throw new KernelException(ErrorCode.CONFIG_ERROR, "stdinBytes exceeds maximum size");
+        }
+        stdinBytes = new byte[(int) len];
+        for (long i = 0; i < len; i++) {
+          stdinBytes[(int) i] = (byte) stdinVal.getArrayElement(i).asInt();
+        }
+      } else {
+        throw new KernelException(
+            ErrorCode.CONFIG_ERROR, "stdinBytes must be null, a string, or a byte array");
+      }
+    }
+    Value stdoutModeVal = value.getMember("stdoutMode");
+    ManagedPipeline.StreamMode stdoutMode =
+        ManagedPipeline.StreamMode.parse(
+            stdoutModeVal != null && !stdoutModeVal.isNull() ? stdoutModeVal.asString() : null,
+            ManagedPipeline.StreamMode.INHERIT);
+    Value stderrModeVal = value.getMember("stderrMode");
+    ManagedPipeline.StreamMode stderrMode =
+        ManagedPipeline.StreamMode.parse(
+            stderrModeVal != null && !stderrModeVal.isNull() ? stderrModeVal.asString() : null,
+            ManagedPipeline.StreamMode.INHERIT);
+    int maxCaptureBytes = ManagedPipeline.DEFAULT_MAX_CAPTURE_BYTES;
+    Value maxVal = value.getMember("maxCaptureBytes");
+    if (maxVal != null && !maxVal.isNull()) {
+      if (!maxVal.fitsInInt()) {
+        throw new KernelException(ErrorCode.CONFIG_ERROR, "Invalid maxCaptureBytes");
+      }
+      maxCaptureBytes = maxVal.asInt();
+    }
+    boolean foreground = false;
+    Value fgVal = value.getMember("foreground");
+    if (fgVal != null && !fgVal.isNull()) {
+      if (!fgVal.isBoolean()) {
+        throw new KernelException(ErrorCode.CONFIG_ERROR, "foreground must be a boolean");
+      }
+      foreground = fgVal.asBoolean();
+    }
+    return new ManagedPipeline.Spec(
+        stages, stdinBytes, stdoutMode, stderrMode, maxCaptureBytes, foreground);
   }
 
   public long spawn(LaunchRequest request) {
@@ -939,6 +1183,7 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
     try {
       for (var endpoint : processEndpoints) endpoint.ownerClosed();
       for (var proc : pythonProcesses) proc.ownerClosed();
+      for (var pipeline : activePipelines) pipeline.ownerClosed();
       for (var frontend : frontends) frontend.ownerClosed();
       frontends.clear();
       if (w != null) w.close();
@@ -953,6 +1198,7 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
       }
       processEndpoints.clear();
       pythonProcesses.clear();
+      activePipelines.clear();
       ownedCleanup.complete(null);
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();

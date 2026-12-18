@@ -3,6 +3,7 @@ import { __get } from "jvk:_bootstrap";
 const bridge = __get();
 
 export const spawn = (spec) => bridge.spawn(spec);
+export const startPipeline = (spec) => bridge.startPipeline(spec);
 export const waitOutcome = (pid) => bridge.waitOutcome(pid);
 export const processList = () => bridge.processList();
 export const kill = (pid) => bridge.kill(pid);

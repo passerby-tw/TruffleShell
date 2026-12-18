@@ -108,39 +108,8 @@ function convertRedirect(redirect) {
   throw configError("Unsupported redirection file descriptor");
 }
 
-function convertLeafSequence(seq, isAsync, connector) {
-  if (seq.kind === "shellVar") {
-    if (isAsync) {
-      throw configError("Variable assignment cannot run in background");
-    }
-    const assignParts = [{ kind: "Text", value: `${seq.name}=` }];
-    convertWordParts(seq.value, assignParts);
-    return {
-      command: {
-        wordParts: [[{ kind: "Text", value: "set" }], assignParts],
-        stdout: null,
-        stderr: null,
-        redirected: false,
-      },
-      isAsync: false,
-      connector,
-    };
-  }
-  if (seq.kind !== "pipeline") {
-    throw configError(`Unsupported shell sequence node: ${seq.kind}`);
-  }
-  if (seq.negated) {
-    throw configError("Pipeline negation (!) is not supported in Phase 1");
-  }
-  const inner = seq.inner;
-  if (!inner) throw configError("Empty pipeline");
-  if (inner.kind === "pipeSequence") {
-    throw configError("Pipelines (|) are not yet enabled in Phase 1");
-  }
-  if (inner.kind !== "command") {
-    throw configError(`Unsupported pipeline node: ${inner.kind}`);
-  }
-  const cmdInner = inner.inner;
+function convertCommandNode(cmdNode) {
+  const cmdInner = cmdNode.inner;
   if (!cmdInner) throw configError("Empty command");
   if (cmdInner.kind === "subshell") {
     throw configError("Subshells (...) are not supported in Phase 1");
@@ -154,14 +123,77 @@ function convertLeafSequence(seq, isAsync, connector) {
     );
   }
   const wordParts = cmdInner.args.map(convertWord);
-  const { stdout, stderr } = convertRedirect(inner.redirect);
+  const { stdout, stderr } = convertRedirect(cmdNode.redirect);
   return {
-    command: {
-      wordParts,
-      stdout,
-      stderr,
-      redirected: stdout !== null || stderr !== null,
-    },
+    wordParts,
+    stdout,
+    stderr,
+    redirected: stdout !== null || stderr !== null,
+  };
+}
+
+function collectPipeStages(inner, outStages) {
+  if (!inner) throw configError("Empty pipeline");
+  if (inner.kind === "command") {
+    outStages.push(convertCommandNode(inner));
+    return;
+  }
+  if (inner.kind === "pipeSequence") {
+    if (inner.op === "stdoutStderr") {
+      throw configError("Combined pipe (|&) is not supported in M1");
+    }
+    if (inner.op !== "stdout") {
+      throw configError(`Unsupported pipe operator: ${inner.op}`);
+    }
+    outStages.push(convertCommandNode(inner.current));
+    collectPipeStages(inner.next, outStages);
+    return;
+  }
+  throw configError(`Unsupported pipeline node: ${inner.kind}`);
+}
+
+function convertLeafSequence(seq, isAsync, connector) {
+  if (seq.kind === "shellVar") {
+    if (isAsync) {
+      throw configError("Variable assignment cannot run in background");
+    }
+    const assignParts = [{ kind: "Text", value: `${seq.name}=` }];
+    convertWordParts(seq.value, assignParts);
+    const cmd = {
+      wordParts: [[{ kind: "Text", value: "set" }], assignParts],
+      stdout: null,
+      stderr: null,
+      redirected: false,
+    };
+    return {
+      stages: [cmd],
+      command: cmd,
+      isAsync: false,
+      connector,
+    };
+  }
+  if (seq.kind !== "pipeline") {
+    throw configError(`Unsupported shell sequence node: ${seq.kind}`);
+  }
+  if (seq.negated) {
+    throw configError("Pipeline negation (!) is not supported in Phase 1");
+  }
+  const stages = [];
+  collectPipeStages(seq.inner, stages);
+  if (stages.length === 0) throw configError("Empty pipeline");
+  if (isAsync && stages.length > 1) {
+    throw configError("Background pipelines (&) are not supported in M1");
+  }
+  if (stages.length > 1) {
+    for (let i = 0; i < stages.length - 1; i++) {
+      if (stages[i].redirected) {
+        throw configError("Only the last pipeline stage may redirect output");
+      }
+    }
+  }
+  return {
+    stages,
+    command: stages[0],
     isAsync,
     connector,
   };
@@ -322,13 +354,16 @@ function tokenizeFallback(line) {
       if (line[i + 1] === "|") {
         i++;
         tokens.push({ kind: "op", op: "||" });
+      } else if (line[i + 1] === "&") {
+        i++;
+        tokens.push({ kind: "op", op: "|&" });
       } else {
         tokens.push({ kind: "op", op: "|" });
       }
       continue;
     }
-    if ((ch === ">" || (ch === "2" && line[i + 1] === ">")) && !inToken) {
-      let op = ch === "2" ? (i++, "2>") : ">";
+    if ((ch === ">" || ((ch === "1" || ch === "2") && line[i + 1] === ">")) && !inToken) {
+      let op = ch === "1" || ch === "2" ? (i++, ch + ">") : ">";
       if (line[i + 1] === ">") {
         op += ">";
         i++;
@@ -358,40 +393,69 @@ function tokenizeFallback(line) {
 function parseLineFallback(line) {
   const tokens = tokenizeFallback(line);
   const items = [];
+  let currentStages = [];
   let wordParts = [];
   let stdout = null;
   let stderr = null;
+
+  function buildStage() {
+    const stage = {
+      wordParts,
+      stdout,
+      stderr,
+      redirected: stdout !== null || stderr !== null,
+    };
+    wordParts = [];
+    stdout = null;
+    stderr = null;
+    return stage;
+  }
 
   function flush(isAsync, connector) {
     if (wordParts.length === 0) {
       if (stdout !== null || stderr !== null) {
         throw configError("Redirection requires a command");
       }
+      if (currentStages.length > 0) {
+        throw configError("Unexpected trailing pipe |");
+      }
       if (isAsync || connector === "&&" || connector === "||") {
         throw configError(`Unexpected operator ${isAsync ? "&" : connector}`);
       }
       return;
     }
+    currentStages.push(buildStage());
+    if (isAsync && currentStages.length > 1) {
+      throw configError("Background pipelines (&) are not supported in M1");
+    }
+    if (currentStages.length > 1) {
+      for (let k = 0; k < currentStages.length - 1; k++) {
+        if (currentStages[k].redirected) {
+          throw configError("Only the last pipeline stage may redirect output");
+        }
+      }
+    }
     items.push({
-      command: {
-        wordParts,
-        stdout,
-        stderr,
-        redirected: stdout !== null || stderr !== null,
-      },
+      stages: currentStages,
+      command: currentStages[0],
       isAsync,
       connector,
     });
-    wordParts = [];
-    stdout = null;
-    stderr = null;
+    currentStages = [];
   }
 
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     if (tok.kind === "op") {
+      if (tok.op === "|&") {
+        throw configError("Combined pipe (|&) is not supported in M1");
+      }
       if (tok.op === "|") {
-        throw configError("Pipelines (|) are not yet enabled in Phase 1");
+        if (wordParts.length === 0) {
+          throw configError("Unexpected operator |");
+        }
+        currentStages.push(buildStage());
+        continue;
       }
       if (tok.op === ";" || tok.op === "&&" || tok.op === "||") {
         flush(false, tok.op);
@@ -401,7 +465,14 @@ function parseLineFallback(line) {
         flush(true, "&");
         continue;
       }
-      if (tok.op === ">" || tok.op === ">>" || tok.op === "2>" || tok.op === "2>>") {
+      if (
+        tok.op === ">" ||
+        tok.op === ">>" ||
+        tok.op === "1>" ||
+        tok.op === "1>>" ||
+        tok.op === "2>" ||
+        tok.op === "2>>"
+      ) {
         if (i + 1 >= tokens.length || tokens[i + 1].kind !== "word") {
           throw configError(`Missing redirection path after ${tok.op}`);
         }

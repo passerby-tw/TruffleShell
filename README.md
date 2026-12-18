@@ -206,7 +206,7 @@ tsh> jobs
 tsh> wait
 ```
 
-Managed commands that accept output redirection support `>` and `>>` for stdout and `2>` and `2>>` for stderr. Leave a space before the operator. For a process snapshot in a file, use `ps > processes.txt`. Host engine diagnostics use the host's log stream. The shell supports `&&`, `||`, and command lists. Pipelines, stdin redirection, descriptor duplication such as `2>&1`, `fg`, and `bg` are outside the current command set.
+Managed commands support multi-stage cross-runtime pipelines with `|` (for example `js -e 'print("a"); print("b")' | python -c 'import sys; print(sys.stdin.read().upper(), end="")' | wc -l`), and output redirection on the final stage with `>` and `>>` for stdout and `2>` and `2>>` for stderr. Leave a space before redirection operators. For a process snapshot in a file or pipeline, use `ps > processes.txt` or `ps | wc -l`. Host engine diagnostics use the host's log stream. The shell supports `&&`, `||`, and command lists. Combined stderr piping (`|&`), background pipelines, stdin redirection, descriptor duplication such as `2>&1`, `fg`, and `bg` are outside the current command set.
 
 In a nested shell, `exit` returns to the parent. The host console's root shell asks for confirmation.
 

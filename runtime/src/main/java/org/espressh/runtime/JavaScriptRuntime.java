@@ -524,6 +524,14 @@ final class JavaScriptRuntime implements JvpRuntime {
             "requestShutdown")) {
       members.put(name, delegateMember(api, name));
     }
+    members.put(
+        "startPipeline",
+        (ProxyExecutable)
+            args -> {
+              if (args.length != 1)
+                throw new IllegalArgumentException("CONFIG_ERROR: startPipeline expects 1 argument");
+              return api.startPipeline(args[0]);
+            });
     members.put("readLine", (ProxyExecutable) args -> readLine(io.in()));
     members.put(
         "writeOut",
