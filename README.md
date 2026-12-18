@@ -1,10 +1,10 @@
 # TruffleShell
 
-TruffleShell is a shell for Truffle. Run JavaScript, Java, Python, and WebAssembly programs as managed processes in one JVM from the same `tsh>` prompt.
+TruffleShell grew out of [Espressh](https://github.com/passerby-tw/espressh), a shell for Espresso. Read the story behind the move from JBox to TBox in [A Shell for Truffle, Running Polyglot Apps in One JVM](https://bgplayground.blogspot.com/2026/12/a-shell-for-truffle-running-polyglot.html).
 
 <img width="240" height="240" alt="truffleshell-icon-round" src="https://github.com/user-attachments/assets/464c6f93-94f2-4675-9023-38e2f147b984" />
 
-TruffleShell grew out of [Espressh](https://github.com/passerby-tw/espressh), a shell for Espresso. Read the story behind the move from JBox to TBox in [A Shell for Truffle, Running Polyglot Apps in One JVM](https://bgplayground.blogspot.com/2026/12/a-shell-for-truffle-running-polyglot.html).
+TruffleShell is a shell for Truffle. Run JavaScript, Java, Python, and WebAssembly programs as managed processes in one JVM from the same `tsh>` prompt.
 
 Each Java Virtual Process (JVP) has its own language Context and logical PID. The Java Virtual Kernel (JVK) manages startup, I/O, cancellation, and shutdown. The Virtual Terminal Service (VTS) routes terminal input to the foreground process.
 
