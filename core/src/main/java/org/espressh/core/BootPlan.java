@@ -22,6 +22,13 @@ public record BootPlan(Path artifact, String launcher, String target, List<Strin
     public static BootPlan packaged(Path runningJar, List<String> argv, Path cwd, Map<String,String> environment) {
         return resolve(runningJar,argv.isEmpty()?List.of("tbox:init"):argv,cwd,environment);
     }
+    /** Packaged Host CLI one-shot execution (M2-SPEC §1): PID 1 dispatches a restricted script JVP. */
+    public static BootPlan packagedOneShot(Path runningJar, List<String> initArgs, Path cwd, Map<String,String> environment) {
+        List<String> full = new java.util.ArrayList<>(initArgs.size() + 1);
+        full.add("tbox:init");
+        full.addAll(initArgs);
+        return resolve(runningJar, full, cwd, environment);
+    }
     private static BootPlan resolve(Path artifact, List<String> argv, Path cwd, Map<String,String> environment) {
         String entry=argv.get(0); int colon=entry.indexOf(':');
         if (colon<=0 || colon==entry.length()-1 || entry.indexOf(':',colon+1)>=0)

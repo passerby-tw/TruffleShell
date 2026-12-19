@@ -87,7 +87,8 @@ final class ManagedPipeline {
       RuntimeProfile profile,
       JvpRuntime.Launch launch,
       boolean tboxReadOnly,
-      boolean python) {}
+      boolean python,
+      boolean tshScript) {}
 
   record Result(
       int exitCode,
@@ -147,16 +148,25 @@ final class ManagedPipeline {
   private final BudgetedCaptureStream[] stderrCaptures;
   // One signal from foreground acquisition through confirmed cleanup. The first cause wins.
   private enum Reason { CANCEL, OWNER_CLOSED, LIMIT, START_FAILED, CLEANUP_FAILED }
-  private record Stop(Reason reason, int stage, long deadline) {
+  record Stop(Reason reason, int stage, long deadline) {
     Stop(Reason reason, int stage) {
       this(reason, stage, System.nanoTime() + TimeUnit.SECONDS.toNanos(CANCEL_CLEANUP_TIMEOUT_SECONDS));
     }
+  }
+
+  static CompletableFuture<Stop> newStopSignal() {
+    return new CompletableFuture<>();
+  }
+
+  static void signalOwnerClosed(CompletableFuture<Stop> stop) {
+    stop.complete(new Stop(Reason.OWNER_CLOSED, -1));
   }
 
   private final CompletableFuture<Stop> stop;
   private final AtomicBoolean foregroundReleased = new AtomicBoolean();
   private final AtomicBoolean finalized = new AtomicBoolean();
   private final Runnable cancelAction;
+  private final Runnable unregisterOwnerHook;
   private final CompletableFuture<Result> resultFuture = new CompletableFuture<>();
 
   private ManagedPipeline(
@@ -175,7 +185,8 @@ final class ManagedPipeline {
       BudgetedCaptureStream stdoutCapture,
       BudgetedCaptureStream[] stderrCaptures,
       CompletableFuture<Stop> stop,
-      Runnable cancelAction) {
+      Runnable cancelAction,
+      Runnable unregisterOwnerHook) {
     this.owner = owner;
     this.kernel = kernel;
     this.vts = vts;
@@ -191,11 +202,20 @@ final class ManagedPipeline {
     this.stderrCaptures = stderrCaptures;
     this.stop = stop;
     this.cancelAction = cancelAction;
+    this.unregisterOwnerHook = unregisterOwnerHook;
     this.cleanups = List.copyOf(cleanups);
     // Ready notifications can run under an execution lock. Only enqueue control work there.
     stop.thenAccept(request -> {
-      if (request != null) kernel.dispatchPipelineStop(() -> stopStages(request));
+      if (request != null) {
+        kernel.dispatchPipelineStop(() -> {
+          stopStages(request);
+          triggerFinalize();
+        });
+      }
     });
+    // Host-driven completion: finalize and clean up even when no JS waiter calls waitResult/awaitCompletion.
+    CompletableFuture.allOf(this.cleanups.toArray(CompletableFuture[]::new))
+        .whenComplete((unused, ignored) -> triggerFinalize());
   }
 
   private static CompletableFuture<Void> watch(
@@ -234,6 +254,8 @@ final class ManagedPipeline {
       Spec spec,
       List<PreparedStage> preparedStages,
       ProcessTable table,
+      CompletableFuture<Stop> stop,
+      Runnable unregisterOwnerHook,
       java.util.function.BiFunction<Integer, Long, JvkProcessApi> createChildApi,
       StageStarter stageStarter) {
     int n = preparedStages.size();
@@ -243,7 +265,6 @@ final class ManagedPipeline {
     }
     BytePipe stdinPipe = spec.stdinBytes() != null ? new BytePipe(PIPE_CAPACITY) : null;
     AtomicInteger remainingBudget = new AtomicInteger(spec.maxCaptureBytes());
-    CompletableFuture<Stop> stop = new CompletableFuture<>();
     Runnable triggerCancel = () -> stop.complete(new Stop(Reason.CANCEL, -1));
     Runnable onBudgetExceeded = () -> stop.complete(new Stop(Reason.LIMIT, -1));
 
@@ -344,6 +365,9 @@ final class ManagedPipeline {
           }
         }
       }
+      if (startedCount == 0) {
+        throw new KernelException(ErrorCode.SOURCE_CLOSED, "Pipeline cancelled during startup");
+      }
       // Cancellation or an asynchronous failure can arrive between two dispatches.
       // Only started stages have PIDs and outcomes.
       if (startedCount < n) {
@@ -353,8 +377,10 @@ final class ManagedPipeline {
       }
       return new ManagedPipeline(
           owner, kernel, vts, terminal, foregroundAcquired, fgPid, pids, records, cleanups,
-          interPipes, stdinPipe, stdinThread, stdoutCapture, stderrCaptures, stop, triggerCancel);
+          interPipes, stdinPipe, stdinThread, stdoutCapture, stderrCaptures, stop, triggerCancel,
+          unregisterOwnerHook);
     } catch (RuntimeException | Error failure) {
+      if (unregisterOwnerHook != null) unregisterOwnerHook.run();
       // Partial startup rollback: close all pipes, stop every already-started stage, confirm cleanup.
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(CANCEL_CLEANUP_TIMEOUT_SECONDS);
       closeAllPipes(interPipes, stdinPipe);
@@ -363,7 +389,7 @@ final class ManagedPipeline {
       }
       for (int j = 0; j < startedCount; j++) {
         try {
-          owner.stopChild(records[j].pid());
+          owner.stopOwnedStage(records[j].pid());
         } catch (RuntimeException ignored) {
           // Stage may already be terminal.
         }
@@ -484,7 +510,7 @@ final class ManagedPipeline {
       ProcessRecord rec = records[i];
       if (rec != null && !rec.state().terminal()) {
         try {
-          owner.stopChild(rec.pid());
+          owner.stopOwnedStage(rec.pid());
         } catch (RuntimeException ignored) {
           // Owner closing or stage already terminal.
         }
@@ -492,17 +518,93 @@ final class ManagedPipeline {
     }
   }
 
-  /** Synchronous completion wait for interactive shell. */
-  Result waitResult() {
-    if (!finalized.compareAndSet(false, true)) return resultFuture.join();
+  private void triggerFinalize() {
+    if (!finalized.compareAndSet(false, true)) return;
+    boolean allDone = cleanups.stream().allMatch(CompletableFuture::isDone)
+        && (stdinThread == null || !stdinThread.isAlive());
+    if (allDone) {
+      completeResultFuture();
+    } else {
+      Thread finisher = new Thread(this::completeResultFuture, "jvk-pipe-finalize");
+      finisher.setDaemon(true);
+      finisher.start();
+    }
+  }
+
+  private void completeResultFuture() {
     try {
       Result result = awaitCleanup();
       resultFuture.complete(result);
-      return result;
     } catch (RuntimeException | Error failure) {
       resultFuture.completeExceptionally(failure);
-      throw failure;
     }
+  }
+
+  CompletableFuture<Result> completionFuture() {
+    return resultFuture.copy();
+  }
+
+  boolean isFinished() {
+    return resultFuture.isDone();
+  }
+
+  /** Synchronous completion wait for interactive shell and Host contract tests. */
+  Result waitResult() {
+    boolean interrupted = false;
+    try {
+      while (true) {
+        try {
+          return resultFuture.get();
+        } catch (InterruptedException interrupt) {
+          interrupted = true;
+          cancel();
+        } catch (ExecutionException failure) {
+          if (failure.getCause() instanceof RuntimeException runtime) throw runtime;
+          if (failure.getCause() instanceof Error error) throw error;
+          throw new RuntimeException(failure.getCause());
+        }
+      }
+    } finally {
+      if (interrupted) Thread.currentThread().interrupt();
+    }
+  }
+
+  void awaitCompletion(
+      org.graalvm.polyglot.Value callback, org.espressh.runtime.nodelibs.NodeHostLoop loop) {
+    if (loop == null) {
+      throw new KernelException(
+          ErrorCode.ACCESS_DENIED, "awaitCompletion requires script event loop");
+    }
+    if (callback == null || !callback.canExecute()) {
+      throw new KernelException(
+          ErrorCode.CONFIG_ERROR, "awaitCompletion requires a callback function");
+    }
+    AtomicBoolean delivered = new AtomicBoolean();
+    resultFuture.whenComplete(
+        (result, failure) -> {
+          if (!delivered.compareAndSet(false, true)) return;
+          if (loop.isClosing() || loop.exitRequested()) return;
+          loop.enqueue(
+              () -> {
+                if (loop.isClosing() || loop.exitRequested()) return;
+                if (failure != null) {
+                  Result errResult =
+                      new Result(
+                          1,
+                          new int[0],
+                          new String[0],
+                          new byte[0],
+                          new byte[0],
+                          new int[0],
+                          false,
+                          "CLEANUP_FAILED",
+                          failure.getMessage());
+                  callback.executeVoid(errResult.toProxy());
+                } else {
+                  callback.executeVoid(result.toProxy());
+                }
+              });
+        });
   }
 
   private Result awaitCleanup() {
@@ -548,6 +650,7 @@ final class ManagedPipeline {
       try {
         releaseForegroundOnce();
       } finally {
+        if (unregisterOwnerHook != null) unregisterOwnerHook.run();
         owner.pipelineFinished(this);
       }
     }
@@ -645,6 +748,10 @@ final class ManagedPipeline {
   }
 
   ProxyObject handle() {
+    return handle(true, null);
+  }
+
+  ProxyObject handle(boolean allowSyncWait, org.espressh.runtime.nodelibs.NodeHostLoop scriptLoop) {
     Map<String, Object> members = new LinkedHashMap<>();
     members.put(
         "pids",
@@ -654,7 +761,31 @@ final class ManagedPipeline {
               for (long pid : pids) list.add(pid);
               return ProxyArray.fromList(list);
             });
-    members.put("waitResult", (ProxyExecutable) args -> waitResult().toProxy());
+    if (allowSyncWait) {
+      members.put("waitResult", (ProxyExecutable) args -> waitResult().toProxy());
+    } else {
+      members.put(
+          "waitResult",
+          (ProxyExecutable)
+              args -> {
+                throw new KernelException(
+                    ErrorCode.ACCESS_DENIED,
+                    "Script thread must not block on waitResult(); use awaitCompletion()");
+              });
+    }
+    if (scriptLoop != null) {
+      members.put(
+          "awaitCompletion",
+          (ProxyExecutable)
+              args -> {
+                if (args.length != 1) {
+                  throw new KernelException(
+                      ErrorCode.CONFIG_ERROR, "awaitCompletion requires one callback argument");
+                }
+                awaitCompletion(args[0], scriptLoop);
+                return null;
+              });
+    }
     members.put(
         "cancel",
         (ProxyExecutable)

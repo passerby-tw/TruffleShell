@@ -447,12 +447,60 @@ function runBuiltin(words, cmd, isAsync) {
   return { exitShell: false, status: 0 };
 }
 
+function parseTshScriptArgs(args) {
+  if (args.length === 0) {
+    throw configError("tsh script mode requires a file or -c <cmd>");
+  }
+  if (args[0] === "-c") {
+    if (args.length !== 2) {
+      throw configError("tsh -c requires exactly one command string");
+    }
+    return ["tbox:script", "-c", args[1]];
+  }
+  let fileIdx = 0;
+  if (args[0] === "--") {
+    if (args.length < 2) {
+      throw configError("tsh -- requires a script file");
+    }
+    fileIdx = 1;
+  } else if (args[0].startsWith("-")) {
+    throw configError(`Unknown tsh option: ${args[0]}`);
+  }
+  const resolved = sys.resolvePath(cwd, args[fileIdx]);
+  return ["tbox:script", "--file", resolved, ...args.slice(fileIdx + 1)];
+}
+
+function resolveShebangCommand(words, cmd, isAsync) {
+  if (isAsync) throw unavailableError("Managed script execution requires the foreground");
+  const sb = sys.resolveShebang(cwd, words[0]);
+  const interp = String(sb.interpreter);
+  const realPath = String(sb.path);
+  const rest = words.slice(1);
+  if (interp === "tsh") {
+    return buildRequest(shellRuntime, ["tbox:script", "--file", realPath, ...rest], bootClasspath, cmd);
+  }
+  if (interp === "js") {
+    return buildRequest(shellRuntime, [":js", realPath, ...rest], [], cmd);
+  }
+  if (interp === "python" || interp === "python3") {
+    return buildRequest(shellRuntime, [":python", realPath, ...rest], [], cmd);
+  }
+  throw unavailableError(`Unsupported script interpreter in shebang: ${interp}`);
+}
+
 function resolveManagedCommand(words, cmd, isAsync) {
   const first = words[0];
 
   if (first === "tbox") {
     if (words.length < 2) throw configError("Usage: tbox <ps|top|tsh|shutdown> [args...]");
     return resolveManagedCommand(["tbox:" + words[1], ...words.slice(2)], cmd, isAsync);
+  }
+
+  if (first === "tsh" && words.length > 1) {
+    if (isAsync) {
+      throw unavailableError("tsh scripts require the foreground");
+    }
+    return buildRequest(shellRuntime, parseTshScriptArgs(words.slice(1)), bootClasspath, cmd);
   }
 
   if (
@@ -482,6 +530,16 @@ function resolveManagedCommand(words, cmd, isAsync) {
     return buildRequest(shellRuntime, ["tbox:ps", ...words.slice(1)], bootClasspath, cmd);
   }
 
+  if (first === "tbox:echo" || (first === "echo" && cmd.redirected)) {
+    if (isAsync) throw unavailableError("echo requires the foreground");
+    return buildRequest(shellRuntime, ["tbox:echo", ...words.slice(1)], bootClasspath, cmd);
+  }
+
+  if (first === "tbox:pwd" || (first === "pwd" && cmd.redirected)) {
+    if (isAsync) throw unavailableError("pwd requires the foreground");
+    return buildRequest(shellRuntime, ["tbox:pwd", ...words.slice(1)], bootClasspath, cmd);
+  }
+
   if (first === "tbox:shutdown") {
     if (words.length !== 1) throw configError("shutdown does not accept arguments");
     if (cmd.redirected) {
@@ -489,6 +547,10 @@ function resolveManagedCommand(words, cmd, isAsync) {
     }
     if (isAsync) throw unavailableError("shutdown requires the foreground");
     return buildRequest(shellRuntime, ["tbox:shutdown"], bootClasspath, cmd);
+  }
+
+  if (first.startsWith("./") || first.startsWith("../") || first.startsWith("/")) {
+    return resolveShebangCommand(words, cmd, isAsync);
   }
 
   if (first === "js") {
@@ -512,7 +574,7 @@ function resolveManagedCommand(words, cmd, isAsync) {
     return buildRequest(shellRuntime, [":wasm", cuPath, first, ...words.slice(1)], [], cmd);
   }
 
-  if (first === "python") {
+  if (first === "python" || first === "python3") {
     if (isAsync) throw unavailableError("Python commands require the foreground");
     if (cmd.redirected && words.length === 1) {
       throw unavailableError("The Python REPL does not support output redirection");
@@ -663,14 +725,18 @@ function resolveStageCommand(stage, isLastStage) {
   if (STATEFUL_BUILTINS.has(first)) {
     throw configError(`Stateful builtin cannot run in a pipeline: ${first}`);
   }
-  if (first === "echo" || first === "pwd") {
-    throw unavailableError(
-      `COMMAND_NOT_AVAILABLE: Builtin ${first} has no managed pipeline entry`
-    );
+  if (first === "echo") {
+    return buildRequest(shellRuntime, ["tbox:echo", ...words.slice(1)], bootClasspath, resolvedCmd);
+  }
+  if (first === "pwd") {
+    return buildRequest(shellRuntime, ["tbox:pwd", ...words.slice(1)], bootClasspath, resolvedCmd);
   }
   if (first === "ps") {
     if (words.length !== 1) throw configError("ps does not accept arguments");
     return buildRequest(shellRuntime, ["tbox:ps"], bootClasspath, resolvedCmd);
+  }
+  if (first === "tsh" && words.length > 1) {
+    return buildRequest(shellRuntime, parseTshScriptArgs(words.slice(1)), bootClasspath, resolvedCmd);
   }
   if (
     first === "tsh" ||
@@ -678,7 +744,9 @@ function resolveStageCommand(stage, isLastStage) {
     first === "js:tsh" ||
     first === "esh" ||
     first === "js:esh" ||
-    first === "tbox:shutdown"
+    first === "tbox:shutdown" ||
+    first === "top" ||
+    first === "tbox:top"
   ) {
     throw configError(`Terminal lifecycle target cannot run in a pipeline: ${first}`);
   }
@@ -766,7 +834,10 @@ while (true) {
         if (resolvedCmd.stderr && !resolvedCmd.stderr.path) {
           throw configError("Redirection path must not be empty");
         }
-        if (BUILTINS.has(words[0]) && !(words[0] === "ps" && resolvedCmd.redirected)) {
+        if (
+          BUILTINS.has(words[0]) &&
+          !((words[0] === "ps" || words[0] === "echo" || words[0] === "pwd") && resolvedCmd.redirected)
+        ) {
           const res = runBuiltin(words, resolvedCmd, item.isAsync);
           lastStatus = res.status;
           if (res.exitShell) {

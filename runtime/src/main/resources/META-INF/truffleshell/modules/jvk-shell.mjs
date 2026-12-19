@@ -26,3 +26,4 @@ export const coreutilsPath = () => {
 };
 export const resolveDirectory = (cwd, target) => bridge.resolveDirectory(cwd, target);
 export const resolvePath = (cwd, target) => bridge.resolvePath(cwd, target);
+export const resolveShebang = (cwd, target) => bridge.resolveShebang(cwd, target);

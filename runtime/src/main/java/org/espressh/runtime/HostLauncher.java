@@ -9,7 +9,11 @@ import org.espressh.core.*;
 /** Host boot and assembly for the packaged shell or an explicit managed init. */
 public final class HostLauncher {
     private HostLauncher() {}
-    public record Prepared(BootPlan boot,Path hostJavaHome,String entryClass) {}
+    public record Prepared(BootPlan boot, Path hostJavaHome, String entryClass, boolean oneShot) {
+        public Prepared(BootPlan boot, Path hostJavaHome, String entryClass) {
+            this(boot, hostJavaHome, entryClass, false);
+        }
+    }
     public static Prepared prepare(Path runningArtifact,List<String> argv,Path cwd,Map<String,String> env) throws IOException {
         boolean packaged=false;
         if(Files.isRegularFile(runningArtifact))try(var jar=new JarFile(runningArtifact.toFile())) {
@@ -17,8 +21,23 @@ public final class HostLauncher {
                     && jar.getJarEntry(JavaScriptRuntime.SHELL_RESOURCE)!=null
                     && jar.getJarEntry(JavaScriptRuntime.TBOX_RESOURCE)!=null;
         }
-        BootPlan boot=argv.size()>0&&argv.get(0).equals("--boot")?BootPlan.split(argv,cwd,env):
-            packaged?BootPlan.packaged(runningArtifact,argv,cwd,env):BootPlan.split(argv,cwd,env);
+        boolean oneShot = false;
+        BootPlan boot;
+        if (argv.size() > 0 && argv.get(0).equals("--boot")) {
+            boot = BootPlan.split(argv, cwd, env);
+        } else if (packaged) {
+            if (argv.isEmpty()
+                    || (argv.size() == 1
+                        && (argv.get(0).equals(JavaScriptRuntime.TBOX_INIT_ENTRY)
+                            || argv.get(0).equals(JavaScriptRuntime.LEGACY_INIT_ENTRY)))) {
+                boot = BootPlan.packaged(runningArtifact, argv, cwd, env);
+            } else {
+                oneShot = true;
+                boot = BootPlan.packagedOneShot(runningArtifact, parseOneShotArgs(argv), cwd, env);
+            }
+        } else {
+            boot = BootPlan.split(argv, cwd, env);
+        }
         if(boot.launcher().equals("tbox") || boot.launcher().equals("js")) {
             if(!boot.target().equals("init"))
                 throw new KernelException(ErrorCode.ENTRY_NOT_FOUND,"Unsupported TBox/JS boot target: "+boot.target());
@@ -31,7 +50,7 @@ public final class HostLauncher {
             }
             Path home=Path.of(System.getProperty("java.home")).toRealPath();
             validateHome(home);
-            return new Prepared(boot,home,boot.launcher());
+            return new Prepared(boot,home,boot.launcher(),oneShot);
         }
         String entry=boot.launcher();
         if(!entry.matches("[\\p{javaJavaIdentifierStart}][\\p{javaJavaIdentifierPart}.]*"))
@@ -44,6 +63,33 @@ public final class HostLauncher {
         validateHome(home);
         return new Prepared(boot,home,entry);
     }
+    private static List<String> parseOneShotArgs(List<String> argv) {
+        String first = argv.get(0);
+        if ("-c".equals(first)) {
+            if (argv.size() != 2) {
+                throw new KernelException(
+                    ErrorCode.CONFIG_ERROR, "-c requires a single command string");
+            }
+            return List.of("-c", argv.get(1));
+        }
+        if ("--".equals(first)) {
+            if (argv.size() < 2) {
+                throw new KernelException(ErrorCode.CONFIG_ERROR, "-- requires a script file");
+            }
+            List<String> out = new ArrayList<>(argv.size());
+            out.add("--file");
+            out.addAll(argv.subList(1, argv.size()));
+            return out;
+        }
+        if (first.startsWith("-")) {
+            throw new KernelException(ErrorCode.CONFIG_ERROR, "Unknown option: " + first);
+        }
+        List<String> out = new ArrayList<>(argv.size() + 1);
+        out.add("--file");
+        out.addAll(argv);
+        return out;
+    }
+
     private static void validateHome(Path home) {
         if(!Files.isRegularFile(home.resolve("release"))||!Files.isRegularFile(home.resolve("lib/modules")))
             throw new KernelException(ErrorCode.START_FAILED,"Host java.home is not a complete supported modular JDK: "+home);
@@ -54,7 +100,7 @@ public final class HostLauncher {
             if(resources.read("/etc/runtime_dir.json").isPresent())
                 throw new KernelException(ErrorCode.CONFIG_ERROR,"runtime_dir.json discovery schema is not implemented");
             try(var kernel=new JVK(prepared.hostJavaHome(),bootstrap,new JVK.Frontend(true,new VirtualTerminalService.Size(80,24),System.out,System.err,8192),terminalLimit())) {
-                try(var console=new HostConsole(kernel.terminals(),() -> {var t=kernel.initialTerminal();return t==null?null:t.terminal();},System.in,diagnostics)) {
+                try(var console=new HostConsole(kernel.terminals(),() -> {var t=kernel.initialTerminal();return t==null?null:t.terminal();},System.in,diagnostics,!prepared.oneShot())) {
                 var plan=prepared.boot();var argv=new ArrayList<String>();
                 argv.add(prepared.entryClass()+":"+plan.target());argv.addAll(plan.arguments());
                 var execution=kernel.startInit(new LaunchRequest("host",argv,plan.cwd(),plan.environment(),List.of(plan.artifact())));

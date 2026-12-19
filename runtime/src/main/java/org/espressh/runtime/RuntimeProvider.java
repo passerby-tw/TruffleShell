@@ -108,6 +108,13 @@ public final class RuntimeProvider implements AutoCloseable {
     return javascriptRuntime.prepare(invocation, attachForeground);
   }
 
+  synchronized JvpRuntime.Launch prepareTshScript(
+      LaunchRequest request, Path bootArtifact, java.util.function.LongConsumer attachForeground) {
+    if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
+    var invocation = JavaScriptRuntime.tshScriptInvocation(request, bootArtifact);
+    return javascriptRuntime.prepare(invocation, attachForeground);
+  }
+
   synchronized JvpRuntime.Launch prepareJavaScriptSystem(
       JavaScriptRuntime.Role role, LaunchRequest request, Path bootArtifact) {
     if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Provider is closed");
@@ -215,6 +222,7 @@ public final class RuntimeProvider implements AutoCloseable {
     private final CompletableFuture<Void> ready = new CompletableFuture<>();
     private Context context;
     private boolean stop;
+    private volatile boolean interruptedByUser;
     private boolean contextClosing;
     private volatile boolean cancellationClosed;
     private final CompletableFuture<Void> contextClosed = new CompletableFuture<>();
@@ -253,6 +261,10 @@ public final class RuntimeProvider implements AutoCloseable {
 
     boolean shellCaller() {
       return sys instanceof JvkProcessApi api && api.shellCaller();
+    }
+
+    boolean scriptCaller() {
+      return sys instanceof JvkProcessApi api && api.scriptCaller();
     }
 
     public CompletableFuture<Void> readyCompletion() {
@@ -448,12 +460,17 @@ public final class RuntimeProvider implements AutoCloseable {
      * lock.
      */
     public void stopWithIoUnblock(Runnable unblockIo) {
+      stopWithIoUnblock(unblockIo, false);
+    }
+
+    public void stopWithIoUnblock(Runnable unblockIo, boolean userInterrupt) {
       Objects.requireNonNull(unblockIo);
       Context active;
       boolean firstStop;
       synchronized (this) {
         if (cleanup.isDone()) return;
         firstStop = !stop;
+        if (userInterrupt && firstStop) interruptedByUser = true;
         process.requestStop();
         stop = true;
         accepting = false;
@@ -600,10 +617,10 @@ public final class RuntimeProvider implements AutoCloseable {
         else prepared.guestClass().invokeMember("main", prepared.guestArray());
         result = ProcessOutcome.exited(0);
       } catch (StoppedBeforeEntry e) {
-        result = ProcessOutcome.cancelled(false);
+        result = ProcessOutcome.cancelled(interruptedByUser);
       } catch (PolyglotException e) {
         diagnosticCause = e;
-        if (e.isCancelled()) result = ProcessOutcome.cancelled(false);
+        if (e.isCancelled()) result = ProcessOutcome.cancelled(interruptedByUser);
         else if (e.isExit()) result = ProcessOutcome.exited(e.getExitStatus());
         else
           result =
@@ -663,7 +680,7 @@ public final class RuntimeProvider implements AutoCloseable {
           if (e.isExit()) {
             result = ProcessOutcome.exited(e.getExitStatus());
             diagnosticCause = null;
-          } else if (e.isCancelled()) result = ProcessOutcome.cancelled(false);
+          } else if (e.isCancelled()) result = ProcessOutcome.cancelled(interruptedByUser);
           else {
             diagnosticCause = e;
             terminationFailure = e;
@@ -674,7 +691,7 @@ public final class RuntimeProvider implements AutoCloseable {
         }
         timing.begin(CONFIRM);
         if (terminationFailure == null && cancellationClosed)
-          result = ProcessOutcome.cancelled(false);
+          result = ProcessOutcome.cancelled(interruptedByUser);
         if (terminationFailure != null) {
           // A failed close is not proof of termination. Retain the Context and PID.
           System.err.println("CONTEXT_CLEANUP_FAILED: PID " + process.pid());

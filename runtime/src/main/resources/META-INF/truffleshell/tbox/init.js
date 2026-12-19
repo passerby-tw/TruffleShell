@@ -3,7 +3,9 @@ import {
   initialCwd,
   initialEnv,
   bootClasspath,
+  initArgs,
   createTerminal,
+  runOneShotScript,
   awaitShutdown,
 } from "jvk:init";
 
@@ -26,18 +28,34 @@ const envObj = initialEnv();
 const envKeys = Object.keys(envObj);
 const envValues = envKeys.map((k) => String(envObj[k]));
 const cp = Array.from(bootClasspath());
+const oneShotArgs = Array.from(initArgs());
 
-createTerminal({
-  runtimeId: "host",
-  argv: ["tbox:tsh"],
-  cwd: initialCwd(),
-  environmentKeys: envKeys,
-  environmentValues: envValues,
-  classpath: cp,
-  stdoutPath: null,
-  stdoutAppend: false,
-  stderrPath: null,
-  stderrAppend: false,
-});
+if (oneShotArgs.length > 0) {
+  runOneShotScript({
+    runtimeId: "host",
+    argv: ["tbox:script", ...oneShotArgs],
+    cwd: initialCwd(),
+    environmentKeys: envKeys,
+    environmentValues: envValues,
+    classpath: cp,
+    stdoutPath: null,
+    stdoutAppend: false,
+    stderrPath: null,
+    stderrAppend: false,
+  });
+} else {
+  createTerminal({
+    runtimeId: "host",
+    argv: ["tbox:tsh"],
+    cwd: initialCwd(),
+    environmentKeys: envKeys,
+    environmentValues: envValues,
+    classpath: cp,
+    stdoutPath: null,
+    stdoutAppend: false,
+    stderrPath: null,
+    stderrAppend: false,
+  });
 
-awaitShutdown();
+  awaitShutdown();
+}

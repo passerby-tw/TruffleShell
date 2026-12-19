@@ -14,6 +14,7 @@ public final class HostConsole implements AutoCloseable {
   private final Supplier<VirtualTerminalService.Terminal> terminal;
   private final InputStream input;
   private final PrintStream diagnostics;
+  private final boolean eofCancelsFrontend;
   private final ExecutorService events =
       Executors.newSingleThreadExecutor(
           r -> {
@@ -32,10 +33,20 @@ public final class HostConsole implements AutoCloseable {
       Supplier<VirtualTerminalService.Terminal> terminal,
       InputStream input,
       PrintStream diagnostics) {
+    this(vts, terminal, input, diagnostics, true);
+  }
+
+  public HostConsole(
+      VirtualTerminalService vts,
+      Supplier<VirtualTerminalService.Terminal> terminal,
+      InputStream input,
+      PrintStream diagnostics,
+      boolean eofCancelsFrontend) {
     this.vts = vts;
     this.terminal = terminal;
     this.input = input;
     this.diagnostics = diagnostics;
+    this.eofCancelsFrontend = eofCancelsFrontend;
     synchronized (HostConsole.class) {
       if (active != null) {
         events.shutdownNow();
@@ -92,7 +103,7 @@ public final class HostConsole implements AutoCloseable {
         int value = input.read();
         if (closed) return;
         if (value < 0) {
-          if (input == System.in && System.console() != null) {
+          if (eofCancelsFrontend && input == System.in && System.console() != null) {
             lost(t);
           } else {
             // A pipe writer can finish before the shell starts reading. Drain its bytes before EOF.

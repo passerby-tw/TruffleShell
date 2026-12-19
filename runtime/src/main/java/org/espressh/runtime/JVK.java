@@ -303,6 +303,82 @@ public final class JVK implements AutoCloseable {
     return initialTerminal;
   }
 
+  /** PID 1 one-shot script execution (M2-SPEC §1): routes Host VTS input/SIGINT without granting shell or shutdown authority. */
+  int runOneShotScript(long caller, LaunchRequest script) {
+    RuntimeProvider.Execution execution;
+    VirtualTerminalService.Terminal vt;
+    ProcessRecord process;
+    synchronized (processes) {
+      var init = processes.inspect(caller);
+      if (caller != 1 || init.state() != ProcessState.RUNNING) {
+        throw new KernelException(ErrorCode.ACCESS_DENIED, "One-shot script execution requires PID 1");
+      }
+      if (initialCreationAttempted) {
+        throw new KernelException(ErrorCode.INVALID_STATE, "Boot workload already requested");
+      }
+      if (bootFrontend == null) {
+        throw new KernelException(ErrorCode.CONFIG_ERROR, "Host frontend is not configured");
+      }
+      var request = init.request();
+      if (!script.runtimeId().equals("host")
+          || !provider.sameBootClasspath(request.classpath(), script.classpath())
+          || !JavaScriptRuntime.isScriptEntry(script.argv().get(0))) {
+        throw new KernelException(ErrorCode.CONFIG_ERROR, "Invalid one-shot script launch request");
+      }
+      var launch = provider.prepareTshScript(script, bootstrap, null);
+      initialCreationAttempted = true;
+      process = processes.spawn(caller, script);
+      vt = null;
+      try {
+        vt = terminals.attach(
+            process.pid(),
+            bootFrontend.hostConsole(),
+            bootFrontend.size(),
+            bootFrontend.out(),
+            bootFrontend.err(),
+            bootFrontend.inputCapacity());
+        terminalOwners.put(process.pid(), vt.id());
+        execution = provider.start(
+            process,
+            null,
+            terminals.processIo(vt.id(), process.pid()),
+            bind(process.pid(), vt.id(), false).forScript(this, request.classpath()),
+            launch);
+        initialTerminal = new TerminalExecution(vt, execution);
+      } catch (RuntimeException failure) {
+        if (vt != null) {
+          try { terminals.lost(vt.frontendId()); } catch (RuntimeException ignored) {}
+        }
+        terminalOwners.remove(process.pid());
+        if (!process.state().terminal()) {
+          process.confirm(ProcessOutcome.failed(ErrorCode.START_FAILED, "One-shot script start failed"));
+        }
+        throw failure;
+      }
+    }
+    try {
+      execution.cleanupCompletion().get();
+      var outcome = process.await();
+      if (outcome.state() == ProcessState.EXITED) return outcome.exitCode();
+      if (outcome.state() == ProcessState.CANCELLED) return outcome.exitCode();
+      return 1;
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      stop(process.pid(), false);
+      return 1;
+    } catch (ExecutionException failure) {
+      Throwable cause = failure.getCause();
+      if (cause instanceof RuntimeException r) throw r;
+      throw new KernelException(ErrorCode.START_FAILED, "Script cleanup unconfirmed", cause);
+    } finally {
+      try {
+        terminals.releaseProcessIo(vt.id(), process.pid());
+      } catch (RuntimeException ignored) {
+      }
+      terminalOwners.remove(process.pid());
+    }
+  }
+
   TerminalExecution createTerminal(long caller, LaunchRequest shell) {
     synchronized (processes) {
       var init = processes.inspect(caller);
@@ -489,6 +565,9 @@ public final class JVK implements AutoCloseable {
     if (execution == null) return () -> {};
     Runnable runtimeInterrupt = execution.runtimeInterrupt();
     if (runtimeInterrupt != null) return () -> controls.execute(runtimeInterrupt);
+    if (execution.scriptCaller()) {
+      return () -> controls.execute(() -> stop(pid, true));
+    }
     boolean shell = execution.shellCaller();
     if (!shell) {
       Runnable commandInterrupt = execution.appletInterrupt(() -> {
@@ -518,6 +597,10 @@ public final class JVK implements AutoCloseable {
   }
 
   private void stop(long pid) {
+    stop(pid, false);
+  }
+
+  private void stop(long pid, boolean userInterrupt) {
     var execution = executions.get(pid);
     if (execution == null) {
       return;
@@ -535,7 +618,8 @@ public final class JVK implements AutoCloseable {
               throw gone;
             }
           }
-        });
+        },
+        userInterrupt);
   }
 
   /** Accept a managed stop request; completion remains observable through process state. */

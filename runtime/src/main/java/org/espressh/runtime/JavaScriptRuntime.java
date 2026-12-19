@@ -49,13 +49,16 @@ final class JavaScriptRuntime implements JvpRuntime {
   static final String JS = "js";
   static final String TBOX_INIT_ENTRY = "tbox:init";
   static final String TBOX_SHELL_ENTRY = "tbox:tsh";
+  static final String TBOX_SCRIPT_ENTRY = "tbox:script";
   static final String TBOX_PS_ENTRY = "tbox:ps";
   static final String TBOX_TOP_ENTRY = "tbox:top";
   static final String TBOX_SHUTDOWN_ENTRY = "tbox:shutdown";
+  static final String TBOX_ECHO_ENTRY = "tbox:echo";
+  static final String TBOX_PWD_ENTRY = "tbox:pwd";
   static final String LEGACY_INIT_ENTRY = "js:init";
   static final String LEGACY_SHELL_ENTRY = "js:tsh";
   static final String LEGACY_ESH_ENTRY = "js:esh";
-  private static final Set<String> TBOX_APPLETS = Set.of("ps", "top", "shutdown");
+  private static final Set<String> TBOX_APPLETS = Set.of("ps", "top", "shutdown", "echo", "pwd");
 
   static final String INIT_RESOURCE = "META-INF/truffleshell/tbox/init.js";
   static final String SHELL_RESOURCE = "META-INF/truffleshell/tbox/tsh.js";
@@ -63,12 +66,17 @@ final class JavaScriptRuntime implements JvpRuntime {
   private static final String TBOX_PS_RESOURCE = "META-INF/truffleshell/tbox/ps.js";
   private static final String TBOX_TOP_RESOURCE = "META-INF/truffleshell/tbox/top.js";
   private static final String TBOX_SHUTDOWN_RESOURCE = "META-INF/truffleshell/tbox/shutdown.js";
+  private static final String TBOX_ECHO_RESOURCE = "META-INF/truffleshell/tbox/echo.js";
+  private static final String TBOX_PWD_RESOURCE = "META-INF/truffleshell/tbox/pwd.js";
 
   private static final String JVK_BOOTSTRAP_MODULE =
       "META-INF/truffleshell/modules/jvk-bootstrap.mjs";
   private static final String JVK_INIT_MODULE = "META-INF/truffleshell/modules/jvk-init.mjs";
   private static final String JVK_SHELL_MODULE = "META-INF/truffleshell/modules/jvk-shell.mjs";
   private static final String JVK_TBOX_MODULE = "META-INF/truffleshell/modules/jvk-tbox.mjs";
+  private static final String JVK_TSH_CORE_MODULE =
+      "META-INF/truffleshell/modules/jvk-tsh-core.mjs";
+  private static final String TSH_PUBLIC_MODULE = "META-INF/truffleshell/modules/tsh.mjs";
   private static final String TSH_PARSER_MODULE = "META-INF/truffleshell/modules/tsh-parser.mjs";
   private static final String DENO_PARSER_WASM_RESOURCE =
       "META-INF/truffleshell/wasm/deno_task_shell.wasm";
@@ -99,6 +107,22 @@ final class JavaScriptRuntime implements JvpRuntime {
           .mimeType("application/javascript+module")
           .internal(true)
           .buildLiteral();
+  private static final Source PREIMPORT_TSH_SCRIPT =
+      Source.newBuilder(
+              JS,
+              "import 'tsh:parser'; import 'node:timers'; import 'node:process'; "
+                  + "import 'node:path'; import 'tsh'; "
+                  + "import { __runCommandLine } from 'jvk:tsh-core'; "
+                  + "export function runScriptFile(spec, onSuccess, onError) { "
+                  + "  Promise.resolve().then(() => import(spec)).then(() => onSuccess(0), (err) => onError(err)); "
+                  + "} "
+                  + "export function runCommandText(cmd, onSuccess, onError) { "
+                  + "  __runCommandLine(cmd).then((code) => onSuccess(code), (err) => onError(err)); "
+                  + "}",
+              "jvk-preload-tsh-script.mjs")
+          .mimeType("application/javascript+module")
+          .internal(true)
+          .buildLiteral();
 
   private static final LibNode LIB_NODE = new LibNode();
   private static final LibNodeCore LIB_NODE_CORE_META = new LibNodeCore(List.of());
@@ -106,10 +130,14 @@ final class JavaScriptRuntime implements JvpRuntime {
   private static final String JVK_INIT_SOURCE = loadResource(JVK_INIT_MODULE);
   private static final String JVK_SHELL_SOURCE = loadResource(JVK_SHELL_MODULE);
   private static final String JVK_TBOX_SOURCE = loadResource(JVK_TBOX_MODULE);
+  private static final String JVK_TSH_CORE_SOURCE = loadResource(JVK_TSH_CORE_MODULE);
+  private static final String TSH_PUBLIC_SOURCE = loadResource(TSH_PUBLIC_MODULE);
   private static final String TSH_PARSER_SOURCE = loadResource(TSH_PARSER_MODULE);
   private static final String TBOX_PS_SOURCE = loadResource(TBOX_PS_RESOURCE);
   private static final String TBOX_TOP_SOURCE = loadResource(TBOX_TOP_RESOURCE);
   private static final String TBOX_SHUTDOWN_SOURCE = loadResource(TBOX_SHUTDOWN_RESOURCE);
+  private static final String TBOX_ECHO_SOURCE = loadResource(TBOX_ECHO_RESOURCE);
+  private static final String TBOX_PWD_SOURCE = loadResource(TBOX_PWD_RESOURCE);
   private static final Source DENO_PARSER_WASM_SOURCE =
       loadOptionalWasmSource(DENO_PARSER_WASM_RESOURCE, "jar:truffleshell/wasm/deno_task_shell.wasm");
 
@@ -129,6 +157,10 @@ final class JavaScriptRuntime implements JvpRuntime {
   private static final Map<String, String> INIT_MODULES = buildInitModules();
   private static final Map<String, String> SHELL_MODULES = buildShellModules();
   private static final Map<String, String> TBOX_APPLET_MODULES = buildTboxAppletModules();
+  private static final Map<String, String> TSH_SCRIPT_MODULES = buildTshScriptModules();
+  private static final Set<String> TSH_SCRIPT_PUBLIC_SPECS =
+      Set.of("tsh", "node:path", "node:timers", "node:process");
+  private static final Set<String> TSH_SCRIPT_PUBLIC_BARE = Set.of("tsh");
 
   private static Map<String, String> buildInitModules() {
     Map<String, String> m = new HashMap<>(LIB_NODE.modules());
@@ -153,6 +185,18 @@ final class JavaScriptRuntime implements JvpRuntime {
     m.put("tbox:ps", TBOX_PS_SOURCE);
     m.put("tbox:top", TBOX_TOP_SOURCE);
     m.put("tbox:shutdown", TBOX_SHUTDOWN_SOURCE);
+    m.put("tbox:echo", TBOX_ECHO_SOURCE);
+    m.put("tbox:pwd", TBOX_PWD_SOURCE);
+    return Map.copyOf(m);
+  }
+
+  private static Map<String, String> buildTshScriptModules() {
+    Map<String, String> m = new HashMap<>(LIB_NODE.modules());
+    m.putAll(LIB_NODE_CORE_META.modules());
+    m.put(JvkModuleFileSystem.BOOTSTRAP_SPEC, JVK_BOOTSTRAP_SOURCE);
+    m.put("tsh:parser", TSH_PARSER_SOURCE);
+    m.put("jvk:tsh-core", JVK_TSH_CORE_SOURCE);
+    m.put("tsh", TSH_PUBLIC_SOURCE);
     return Map.copyOf(m);
   }
 
@@ -160,7 +204,8 @@ final class JavaScriptRuntime implements JvpRuntime {
     SCRIPT,
     INIT,
     SHELL,
-    TBOX_APPLET
+    TBOX_APPLET,
+    TSH_SCRIPT
   }
 
   record Invocation(
@@ -194,6 +239,10 @@ final class JavaScriptRuntime implements JvpRuntime {
     return TBOX_SHELL_ENTRY.equals(entry)
         || LEGACY_SHELL_ENTRY.equals(entry)
         || LEGACY_ESH_ENTRY.equals(entry);
+  }
+
+  static boolean isScriptEntry(String entry) {
+    return TBOX_SCRIPT_ENTRY.equals(entry);
   }
 
   static boolean isTboxAppletEntry(String entry) {
@@ -259,11 +308,81 @@ final class JavaScriptRuntime implements JvpRuntime {
   static Invocation systemInvocation(Role role, LaunchRequest request, Path bootArtifact) {
     if (role != Role.INIT && role != Role.SHELL)
       throw new IllegalArgumentException("Expected INIT or SHELL role");
-    if (role == Role.INIT && request.argv().size() != 1)
-      throw new KernelException(ErrorCode.CONFIG_ERROR, "Unsupported init arguments");
+    if (role == Role.INIT) {
+      List<String> args =
+          request.argv().size() > 1
+              ? List.copyOf(request.argv().subList(1, request.argv().size()))
+              : List.of();
+      // Validate one-shot init arguments upfront (interactive has 0 args).
+      if (!args.isEmpty()) {
+        if ("-c".equals(args.get(0))) {
+          if (args.size() != 2) {
+            throw new KernelException(
+                ErrorCode.CONFIG_ERROR, "init -c requires exactly one command string");
+          }
+        } else if ("--file".equals(args.get(0))) {
+          if (args.size() < 2) {
+            throw new KernelException(
+                ErrorCode.CONFIG_ERROR, "init --file requires a script path");
+          }
+        } else {
+          throw new KernelException(ErrorCode.CONFIG_ERROR, "Unsupported init arguments");
+        }
+      }
+      return new Invocation(role, null, null, null, args, Objects.requireNonNull(bootArtifact));
+    }
     if (role == Role.SHELL && request.argv().size() != 1)
       throw new KernelException(ErrorCode.CONFIG_ERROR, "tsh does not accept arguments");
     return new Invocation(role, null, null, null, List.of(), Objects.requireNonNull(bootArtifact));
+  }
+
+  static Invocation tshScriptInvocation(LaunchRequest request, Path bootArtifact) {
+    var words = request.argv();
+    if (words.size() < 3 || !isScriptEntry(words.get(0))) {
+      throw new KernelException(ErrorCode.CONFIG_ERROR, "Invalid tbox:script invocation");
+    }
+    String mode = words.get(1);
+    if ("-c".equals(mode)) {
+      if (words.size() != 3) {
+        throw new KernelException(
+            ErrorCode.CONFIG_ERROR, "tsh -c requires exactly one command string");
+      }
+      return new Invocation(
+          Role.TSH_SCRIPT, words.get(2), null, null, List.of(), Objects.requireNonNull(bootArtifact));
+    }
+    if ("--file".equals(mode)) {
+      Path rawPath;
+      try {
+        rawPath = request.cwd().resolve(words.get(2)).normalize();
+      } catch (InvalidPathException invalid) {
+        throw new KernelException(ErrorCode.CONFIG_ERROR, "Invalid script path: " + words.get(2), invalid);
+      }
+      if (!JvkModuleFileSystem.hasAllowedScriptExtension(rawPath)) {
+        throw new KernelException(
+            ErrorCode.CONFIG_ERROR,
+            "Unsupported script extension (M2 accepts .js and .mjs only): " + words.get(2));
+      }
+      Path realPath;
+      try {
+        realPath = rawPath.toRealPath();
+      } catch (IOException missing) {
+        throw new KernelException(
+            ErrorCode.ENTRY_NOT_FOUND, "Script file not found: " + words.get(2), missing);
+      }
+      if (!Files.isRegularFile(realPath) || !Files.isReadable(realPath)) {
+        throw new KernelException(
+            ErrorCode.ENTRY_NOT_FOUND, "Script is not a readable regular file: " + words.get(2));
+      }
+      if (!JvkModuleFileSystem.hasAllowedScriptExtension(realPath)) {
+        throw new KernelException(
+            ErrorCode.CONFIG_ERROR,
+            "Unsupported script target extension (M2 accepts .js and .mjs only): " + realPath);
+      }
+      List<String> scriptArgs = List.copyOf(words.subList(3, words.size()));
+      return new Invocation(
+          Role.TSH_SCRIPT, null, realPath, null, scriptArgs, Objects.requireNonNull(bootArtifact));
+    }
+    throw new KernelException(ErrorCode.CONFIG_ERROR, "Unsupported tbox:script mode: " + mode);
   }
 
   static Invocation tboxAppletInvocation(LaunchRequest request, Path bootArtifact) {
@@ -323,7 +442,7 @@ final class JavaScriptRuntime implements JvpRuntime {
     @Override
     public Context create(ProcessRecord process, ProcessIo io, Object sys) {
       boolean wasmParser =
-          invocation.role() == Role.SHELL
+          (invocation.role() == Role.SHELL || invocation.role() == Role.TSH_SCRIPT)
               && DENO_PARSER_WASM_SOURCE != null
               && sharedEngine.getLanguages().containsKey(WasmRuntime.WASM);
       var builder =
@@ -364,6 +483,20 @@ final class JavaScriptRuntime implements JvpRuntime {
               .option("js.esm-eval-returns-exports", "true")
               .allowIO(IOAccess.newBuilder().fileSystem(fs).build());
         }
+        case TSH_SCRIPT -> {
+          Path moduleRoot = invocation.file() != null ? invocation.file().getParent() : null;
+          JvkModuleFileSystem fs =
+              new JvkModuleFileSystem(
+                  TSH_SCRIPT_MODULES,
+                  moduleRoot,
+                  TSH_SCRIPT_PUBLIC_SPECS,
+                  TSH_SCRIPT_PUBLIC_BARE);
+          moduleFs = fs;
+          builder
+              .option("js.esm-eval-returns-exports", "true")
+              .option("js.unhandled-rejections", "throw")
+              .allowIO(IOAccess.newBuilder().fileSystem(fs).build());
+        }
       }
       return builder.build();
     }
@@ -384,13 +517,21 @@ final class JavaScriptRuntime implements JvpRuntime {
           if (!(sys instanceof JvkProcessApi api))
             throw new KernelException(
                 ErrorCode.ACCESS_DENIED, "Init bridge requires JvkProcessApi");
+          int[] initExitCode = {0};
           bootstrapClosure(
               context,
               moduleFs,
               PREIMPORT_INIT,
-              Map.of("default", initBridge(process.request(), api, invocation.bootArtifact())));
+              Map.of(
+                  "default",
+                  initBridge(
+                      process.request(),
+                      api,
+                      invocation.bootArtifact(),
+                      invocation.arguments(),
+                      initExitCode)));
           context.eval(INIT_SOURCE);
-          yield 0;
+          yield initExitCode[0];
         }
         case SHELL -> {
           if (!(sys instanceof JvkProcessApi api) || !api.shellCaller())
@@ -433,6 +574,84 @@ final class JavaScriptRuntime implements JvpRuntime {
             hostLoop = null;
           }
         }
+        case TSH_SCRIPT -> {
+          if (!(sys instanceof JvkProcessApi api) || !api.scriptCaller())
+            throw new KernelException(
+                ErrorCode.ACCESS_DENIED, "Script bridge requires script JvkProcessApi");
+          List<String> nodeArgv = new ArrayList<>(invocation.arguments().size() + 2);
+          nodeArgv.add("tsh");
+          if (invocation.file() != null) {
+            nodeArgv.add(invocation.file().toString());
+          } else {
+            nodeArgv.add("-c");
+          }
+          nodeArgv.addAll(invocation.arguments());
+          try (var loop =
+                  new NodeHostLoop(process.request().cwd(), process.request().environment(), io);
+              var nodeCore = new LibNodeCore(nodeArgv)) {
+            hostLoop = loop;
+            api.bindScriptLoop(loop);
+            ProxyObject coreBridge = nodeCore.bridge(loop);
+            Value entryExports =
+                bootstrapClosureWithExports(
+                    context,
+                    moduleFs,
+                    PREIMPORT_TSH_SCRIPT,
+                    Map.of(
+                        "script", scriptBridge(process.request(), invocation, api),
+                        "parser", wasmParserBridge(context),
+                        "timers", coreBridge,
+                        "process", coreBridge));
+            int[] entryCode = {0};
+            boolean[] entryFailed = {false};
+            loop.ref();
+            ProxyExecutable onSuccess =
+                args -> {
+                  if (args.length > 0 && args[0].fitsInInt()) {
+                    entryCode[0] = args[0].asInt();
+                  }
+                  loop.unref();
+                  return null;
+                };
+            ProxyExecutable onError =
+                args -> {
+                  if (loop.exitRequested()) {
+                    loop.unref();
+                    return null;
+                  }
+                  entryFailed[0] = true;
+                  String diag = args.length > 0 ? formatGuestError(args[0], moduleFs) : "Script error";
+                  writeGuestError(io, diag);
+                  loop.requestExit(1);
+                  loop.unref();
+                  return null;
+                };
+            try {
+              if (invocation.file() != null) {
+                String virtualEntry = moduleFs.entryVirtualPath(invocation.file());
+                entryExports
+                    .getMember("runScriptFile")
+                    .executeVoid(virtualEntry, onSuccess, onError);
+              } else {
+                entryExports
+                    .getMember("runCommandText")
+                    .executeVoid(invocation.code(), onSuccess, onError);
+              }
+              int loopCode = loop.drainUntilDone();
+              if (loop.exitRequested()) yield loopCode;
+              yield entryFailed[0] ? 1 : entryCode[0];
+            } catch (org.graalvm.polyglot.PolyglotException pe) {
+              if (pe.isCancelled() || pe.isExit()) throw pe;
+              if (loop.exitRequested()) yield loop.exitCode();
+              String diag = formatPolyglotError(pe, moduleFs);
+              writeGuestError(io, diag);
+              yield 1;
+            }
+          } finally {
+            api.bindScriptLoop(null);
+            hostLoop = null;
+          }
+        }
       };
     }
   }
@@ -448,6 +667,14 @@ final class JavaScriptRuntime implements JvpRuntime {
       JvkModuleFileSystem fs,
       Source preimport,
       Map<String, ProxyObject> bridges) {
+    bootstrapClosureWithExports(context, fs, preimport, bridges);
+  }
+
+  private static Value bootstrapClosureWithExports(
+      Context context,
+      JvkModuleFileSystem fs,
+      Source preimport,
+      Map<String, ProxyObject> bridges) {
     Value sealFn = null;
     try {
       Value exports = context.eval(BIND_BRIDGE_SOURCE);
@@ -456,7 +683,7 @@ final class JavaScriptRuntime implements JvpRuntime {
       for (var entry : bridges.entrySet()) {
         bindFn.execute(entry.getKey(), entry.getValue());
       }
-      context.eval(preimport);
+      return context.eval(preimport);
     } finally {
       if (sealFn != null) {
         try {
@@ -482,7 +709,11 @@ final class JavaScriptRuntime implements JvpRuntime {
   }
 
   private static ProxyObject initBridge(
-      LaunchRequest request, JvkProcessApi api, Path bootArtifact) {
+      LaunchRequest request,
+      JvkProcessApi api,
+      Path bootArtifact,
+      List<String> initArgs,
+      int[] exitCodeHolder) {
     Map<String, Object> members = new LinkedHashMap<>();
     members.put(
         "readBootResource",
@@ -505,8 +736,65 @@ final class JavaScriptRuntime implements JvpRuntime {
     members.put("initialCwd", (ProxyExecutable) args -> request.cwd().toString());
     members.put("initialEnv", (ProxyExecutable) args -> envProxy(request.environment()));
     members.put("bootClasspath", (ProxyExecutable) args -> classpathProxy(request.classpath()));
+    members.put(
+        "initArgs",
+        (ProxyExecutable) args -> ProxyArray.fromList(new ArrayList<>(initArgs)));
     members.put("createTerminal", delegateMember(api, "createTerminal"));
+    members.put(
+        "runOneShotScript",
+        (ProxyExecutable)
+            args -> {
+              if (args.length != 1)
+                throw new IllegalArgumentException("CONFIG_ERROR: runOneShotScript expects 1 argument");
+              int code = api.runOneShotScript(args[0]);
+              exitCodeHolder[0] = code;
+              return code;
+            });
     members.put("awaitShutdown", delegateMember(api, "awaitShutdown"));
+    return ProxyObject.fromMap(members);
+  }
+
+  private static ProxyObject scriptBridge(
+      LaunchRequest request, Invocation invocation, JvkProcessApi api) {
+    Map<String, Object> members = new LinkedHashMap<>();
+    members.put(
+        "startPipeline",
+        (ProxyExecutable)
+            args -> {
+              if (args.length != 1)
+                throw new IllegalArgumentException("CONFIG_ERROR: startPipeline expects 1 argument");
+              return api.startPipeline(args[0]);
+            });
+    members.put("runtimeList", (ProxyExecutable) args -> api.scriptRuntimeList());
+    members.put("processList", (ProxyExecutable) args -> api.scriptProcessList());
+    members.put("initialCwd", (ProxyExecutable) args -> request.cwd().toString());
+    members.put("initialEnv", (ProxyExecutable) args -> envProxy(request.environment()));
+    members.put("bootClasspath", (ProxyExecutable) args -> classpathProxy(request.classpath()));
+    members.put("runtimeId", (ProxyExecutable) args -> request.runtimeId());
+    members.put("coreutilsPath", (ProxyExecutable) args -> resolveCoreutilsPath(request.classpath()));
+    members.put(
+        "scriptArgs",
+        (ProxyExecutable) args -> ProxyArray.fromList(new ArrayList<>(invocation.arguments())));
+    members.put(
+        "scriptPath",
+        (ProxyExecutable) args -> invocation.file() != null ? invocation.file().toString() : "");
+    members.put(
+        "defaultMaxCaptureBytes",
+        (ProxyExecutable)
+            args -> {
+              String override = System.getProperty("truffleshell.test.maxCaptureBytes");
+              if (override != null && !override.isBlank()) {
+                try {
+                  int val = Integer.parseInt(override.trim());
+                  if (val >= 0 && val <= ManagedPipeline.MAX_CAPTURE_BYTES_LIMIT) return val;
+                } catch (NumberFormatException ignored) {
+                }
+              }
+              return ManagedPipeline.DEFAULT_MAX_CAPTURE_BYTES;
+            });
+    members.put("resolveDirectory", resolveDirectoryFn());
+    members.put("resolvePath", resolvePathFn());
+    members.put("resolveShebang", resolveShebangFn());
     return ProxyObject.fromMap(members);
   }
 
@@ -566,42 +854,188 @@ final class JavaScriptRuntime implements JvpRuntime {
     members.put("bootClasspath", (ProxyExecutable) args -> classpathProxy(request.classpath()));
     members.put("runtimeId", (ProxyExecutable) args -> request.runtimeId());
     members.put("coreutilsPath", (ProxyExecutable) args -> resolveCoreutilsPath(request.classpath()));
-    members.put(
-        "resolveDirectory",
-        (ProxyExecutable)
-            args -> {
-              if (args.length != 2 || !args[0].isString() || !args[1].isString())
-                throw new KernelException(
-                    ErrorCode.CONFIG_ERROR, "resolveDirectory expects cwd and target");
-              try {
-                Path resolved = Path.of(args[0].asString()).resolve(args[1].asString()).normalize();
-                if (!Files.isDirectory(resolved))
-                  throw new KernelException(
-                      ErrorCode.CONFIG_ERROR, "Not a directory: " + args[1].asString());
-                return resolved.toRealPath().toString();
-              } catch (InvalidPathException | IOException failure) {
-                throw new KernelException(
-                    ErrorCode.CONFIG_ERROR, "Invalid directory: " + args[1].asString(), failure);
-              }
-            });
-    members.put(
-        "resolvePath",
-        (ProxyExecutable)
-            args -> {
-              if (args.length != 2 || !args[0].isString() || !args[1].isString())
-                throw new KernelException(
-                    ErrorCode.CONFIG_ERROR, "resolvePath expects cwd and target");
-              try {
-                return Path.of(args[0].asString())
-                    .resolve(args[1].asString())
-                    .normalize()
-                    .toString();
-              } catch (InvalidPathException failure) {
-                throw new KernelException(
-                    ErrorCode.CONFIG_ERROR, "Invalid path: " + args[1].asString(), failure);
-              }
-            });
+    members.put("resolveDirectory", resolveDirectoryFn());
+    members.put("resolvePath", resolvePathFn());
+    members.put("resolveShebang", resolveShebangFn());
     return ProxyObject.fromMap(members);
+  }
+
+  private static ProxyExecutable resolveDirectoryFn() {
+    return args -> {
+      if (args.length != 2 || !args[0].isString() || !args[1].isString())
+        throw new KernelException(
+            ErrorCode.CONFIG_ERROR, "resolveDirectory expects cwd and target");
+      try {
+        Path resolved = Path.of(args[0].asString()).resolve(args[1].asString()).normalize();
+        if (!Files.isDirectory(resolved))
+          throw new KernelException(
+              ErrorCode.CONFIG_ERROR, "Not a directory: " + args[1].asString());
+        return resolved.toRealPath().toString();
+      } catch (InvalidPathException | IOException failure) {
+        throw new KernelException(
+            ErrorCode.CONFIG_ERROR, "Invalid directory: " + args[1].asString(), failure);
+      }
+    };
+  }
+
+  private static ProxyExecutable resolvePathFn() {
+    return args -> {
+      if (args.length != 2 || !args[0].isString() || !args[1].isString())
+        throw new KernelException(ErrorCode.CONFIG_ERROR, "resolvePath expects cwd and target");
+      try {
+        return Path.of(args[0].asString()).resolve(args[1].asString()).normalize().toString();
+      } catch (InvalidPathException failure) {
+        throw new KernelException(
+            ErrorCode.CONFIG_ERROR, "Invalid path: " + args[1].asString(), failure);
+      }
+    };
+  }
+
+  private static final Set<String> APPROVED_SHEBANG_INTERPRETERS =
+      Set.of("tsh", "js", "python", "python3");
+
+  /**
+   * Controlled shebang parser (v0.2 §3.3, M2-SPEC §1.2.4): inspects only explicit path targets
+   * ({@code ./}, {@code ../}, {@code /}), verifies {@code #!} at byte 0, strips trailing CR only
+   * for matching, accepts only {@code /usr/bin/env <name>} or absolute path ending in {@code <name>}
+   * with zero extra arguments, and never executes the Host interpreter.
+   */
+  private static ProxyExecutable resolveShebangFn() {
+    return args -> {
+      if (args.length != 2 || !args[0].isString() || !args[1].isString()) {
+        throw new KernelException(ErrorCode.CONFIG_ERROR, "resolveShebang expects cwd and target");
+      }
+      String cwdStr = args[0].asString();
+      String rawTarget = args[1].asString();
+      if (!rawTarget.startsWith("./") && !rawTarget.startsWith("../") && !rawTarget.startsWith("/")) {
+        throw new KernelException(
+            ErrorCode.COMMAND_NOT_AVAILABLE,
+            "COMMAND_NOT_AVAILABLE: Shebang requires an explicit path: " + rawTarget);
+      }
+      Path target;
+      try {
+        target = Path.of(cwdStr).resolve(rawTarget).normalize();
+      } catch (InvalidPathException invalid) {
+        throw new KernelException(
+            ErrorCode.COMMAND_NOT_AVAILABLE, "Invalid script path: " + rawTarget, invalid);
+      }
+      if (!Files.isRegularFile(target) || !Files.isReadable(target)) {
+        throw new KernelException(
+            ErrorCode.COMMAND_NOT_AVAILABLE, "Script not found or unreadable: " + rawTarget);
+      }
+      Path realPath;
+      byte[] firstLineBytes;
+      try {
+        realPath = target.toRealPath();
+        try (InputStream in = Files.newInputStream(realPath)) {
+          int b0 = in.read();
+          int b1 = in.read();
+          if (b0 != '#' || b1 != '!') {
+            throw new KernelException(
+                ErrorCode.COMMAND_NOT_AVAILABLE, "Unsupported script interpreter in shebang");
+          }
+          ByteArrayOutputStream buf = new ByteArrayOutputStream(128);
+          int maxShebangBytes = 4096;
+          boolean terminated = false;
+          int ch;
+          while ((ch = in.read()) >= 0) {
+            if (ch == '\n') {
+              terminated = true;
+              break;
+            }
+            if (ch == 0) {
+              throw new KernelException(
+                  ErrorCode.COMMAND_NOT_AVAILABLE, "Unsupported script interpreter in shebang");
+            }
+            if (buf.size() >= maxShebangBytes) {
+              throw new KernelException(
+                  ErrorCode.COMMAND_NOT_AVAILABLE, "Unsupported script interpreter in shebang");
+            }
+            buf.write(ch);
+          }
+          if (!terminated && ch >= 0) {
+            throw new KernelException(
+                ErrorCode.COMMAND_NOT_AVAILABLE, "Unsupported script interpreter in shebang");
+          }
+          firstLineBytes = buf.toByteArray();
+        }
+      } catch (IOException failure) {
+        throw new KernelException(
+            ErrorCode.COMMAND_NOT_AVAILABLE, "Cannot read script: " + rawTarget, failure);
+      }
+      int matchEnd =
+          (firstLineBytes.length > 0 && firstLineBytes[firstLineBytes.length - 1] == '\r')
+              ? firstLineBytes.length - 1
+              : firstLineBytes.length;
+      String line = new String(firstLineBytes, 0, matchEnd, StandardCharsets.UTF_8).trim();
+      if (line.isEmpty()) {
+        throw new KernelException(
+            ErrorCode.COMMAND_NOT_AVAILABLE, "Unsupported script interpreter in shebang");
+      }
+      String[] tokens = line.split("[ \t]+");
+      String interpreter = null;
+      if (tokens.length == 2 && "/usr/bin/env".equals(tokens[0])) {
+        if (APPROVED_SHEBANG_INTERPRETERS.contains(tokens[1])) {
+          interpreter = tokens[1];
+        }
+      } else if (tokens.length == 1 && tokens[0].startsWith("/")) {
+        int slash = tokens[0].lastIndexOf('/');
+        String base = tokens[0].substring(slash + 1);
+        if (APPROVED_SHEBANG_INTERPRETERS.contains(base)) {
+          interpreter = base;
+        }
+      }
+      if (interpreter == null) {
+        throw new KernelException(
+            ErrorCode.COMMAND_NOT_AVAILABLE, "Unsupported script interpreter in shebang");
+      }
+      return ProxyObject.fromMap(Map.of("interpreter", interpreter, "path", realPath.toString()));
+    };
+  }
+
+  private static String formatGuestError(Value errVal, JvkModuleFileSystem fs) {
+    if (errVal == null) return "Script error";
+    String msg = null;
+    if (errVal.isException()) {
+      try {
+        errVal.throwException();
+      } catch (org.graalvm.polyglot.PolyglotException pe) {
+        return formatPolyglotError(pe, fs);
+      } catch (RuntimeException other) {
+        msg = other.toString();
+      }
+    }
+    if (errVal.hasMembers() && errVal.hasMember("stack")) {
+      Value stack = errVal.getMember("stack");
+      if (stack != null && stack.isString()) {
+        return fs != null ? fs.formatGuestText(stack.asString()) : stack.asString();
+      }
+    }
+    String raw = msg != null ? msg : errVal.toString();
+    return fs != null ? fs.formatGuestText(raw) : raw;
+  }
+
+  private static String formatPolyglotError(
+      org.graalvm.polyglot.PolyglotException pe, JvkModuleFileSystem fs) {
+    StringBuilder sb = new StringBuilder();
+    String msg = pe.getMessage() != null ? pe.getMessage() : pe.toString();
+    sb.append(fs != null ? fs.formatGuestText(msg) : msg);
+    for (var frame : pe.getPolyglotStackTrace()) {
+      if (frame.isGuestFrame()) {
+        String loc = frame.toString();
+        sb.append("\n    at ").append(fs != null ? fs.formatGuestText(loc) : loc);
+      }
+    }
+    return sb.toString();
+  }
+
+  private static void writeGuestError(ProcessIo io, String text) {
+    try {
+      String line = text.endsWith("\n") ? text : text + "\n";
+      io.err().write(line.getBytes(StandardCharsets.UTF_8));
+      io.err().flush();
+    } catch (IOException ignored) {
+    }
   }
 
   private static ProxyExecutable delegateMember(JvkProcessApi api, String name) {

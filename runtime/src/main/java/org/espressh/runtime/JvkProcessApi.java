@@ -37,6 +37,9 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
   private final Set<ManagedProcessEndpoint> processEndpoints = ConcurrentHashMap.newKeySet();
   private final Set<ManagedPythonProcess> pythonProcesses = ConcurrentHashMap.newKeySet();
   private final Set<ManagedPipeline> activePipelines = ConcurrentHashMap.newKeySet();
+  private final Set<Runnable> activePipelineStopHooks = ConcurrentHashMap.newKeySet();
+  private final Set<CompletableFuture<Void>> inFlightPipelineStarts = ConcurrentHashMap.newKeySet();
+  private volatile org.espressh.runtime.nodelibs.NodeHostLoop scriptLoop;
 
   long terminalId() {
     return terminal;
@@ -77,6 +80,13 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
     processKernel.stopOwnedChild(caller, pid);
   }
 
+  /** Internal pipeline cleanup stop: works even after owner.close() has set closed=true. */
+  void stopOwnedStage(long pid) {
+    if (processKernel == null || !children.containsKey(pid) || table.inspect(pid).parentPid() != caller)
+      return;
+    processKernel.stopOwnedChild(caller, pid);
+  }
+
   void terminalCallerAuthorized() {
     if (closed) throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Caller closed");
     if (terminalKernel == null || table.inspect(caller).state() != ProcessState.RUNNING)
@@ -94,6 +104,7 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
   private JVK initKernel;
   private JVK kernel;
   private boolean shellCaller;
+  private boolean scriptCaller;
   private String shellDispatcher = "";
   private List<Path> shellClasspath = List.of();
   private boolean shutdownTarget;
@@ -144,10 +155,25 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
     return this;
   }
 
+  JvkProcessApi forScript(JVK kernel, List<Path> bootClasspath) {
+    this.kernel = kernel;
+    this.processKernel = kernel;
+    this.scriptCaller = true;
+    this.shellDispatcher = "tbox";
+    this.shellClasspath = List.copyOf(bootClasspath);
+    return this;
+  }
+
   boolean shellCaller() { return shellCaller; }
 
+  boolean scriptCaller() { return scriptCaller; }
+
+  void bindScriptLoop(org.espressh.runtime.nodelibs.NodeHostLoop loop) {
+    this.scriptLoop = loop;
+  }
+
   boolean distributionRole() {
-    return initKernel != null || shellCaller || shutdownTarget || appletInspection;
+    return initKernel != null || shellCaller || scriptCaller || shutdownTarget || appletInspection;
   }
 
   private JvkProcessApi forShutdown(JVK kernel) {
@@ -179,6 +205,13 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
             terminal.terminal().id(),
             "rootPid",
             terminal.execution().process().pid()));
+  }
+
+  int runOneShotScript(Value request) {
+    initAuthorized();
+    var script = snapshot(request);
+    rejectLifecycleRedirection(script);
+    return initKernel.runOneShotScript(caller, script);
   }
 
   private void awaitShutdown() {
@@ -403,10 +436,23 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
     }
   }
 
-  /** Internal shell-only pipeline entry (v0.2 M1); not exposed on public jvk-api or guest sys. */
+  synchronized Object scriptRuntimeList() {
+    processAuthorized();
+    if (!scriptCaller || kernel == null) throw denied("Script runtime query not granted");
+    return runtimeList();
+  }
+
+  synchronized Object scriptProcessList() {
+    processAuthorized();
+    if (!scriptCaller) throw denied("Script process query not granted");
+    return processListProjection();
+  }
+
+  /** Internal shell/script pipeline entry (v0.2 M1/M2); not exposed on public jvk-api or guest sys. */
   ProxyObject startPipeline(Value specValue) {
     ManagedPipeline.Spec spec = parsePipelineSpec(specValue);
-    return startPipeline(spec).handle();
+    ManagedPipeline pipeline = startPipeline(spec);
+    return scriptCaller ? pipeline.handle(false, scriptLoop) : pipeline.handle(true, null);
   }
 
   ManagedPipeline startPipeline(ManagedPipeline.Spec spec) {
@@ -415,23 +461,37 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
 
   ManagedPipeline startPipeline(
       ManagedPipeline.Spec spec, ManagedPipeline.StageStarter customStarter) {
+    List<ManagedPipeline.PreparedStage> preparedStages;
+    ProcessIo effectiveOutput;
+    JVK childKernel;
+    ManagedPipeline.StageStarter starter;
+    CompletableFuture<ManagedPipeline.Stop> stopSignal = ManagedPipeline.newStopSignal();
+    Runnable stopHook = () -> ManagedPipeline.signalOwnerClosed(stopSignal);
+    CompletableFuture<Void> startGate = new CompletableFuture<>();
+
     synchronized (this) {
       processAuthorized();
-      if (!shellCaller) {
-        throw denied("Pipeline execution requires shell authority");
+      if (scriptCaller && scriptLoop != null && (scriptLoop.exitRequested() || scriptLoop.isClosing())) {
+        throw callerStopped();
+      }
+      if (!shellCaller && !scriptCaller) {
+        throw denied("Pipeline execution requires shell or script authority");
       }
       if (spec.foreground()) {
+        if (!shellCaller) {
+          throw denied("Scripts cannot request foreground pipelines");
+        }
         if (terminal < 0 || vts.foreground(terminal) != caller || vts.closing(terminal)) {
           throw denied("Foreground pipeline requires the running foreground shell");
         }
       }
-      var effectiveOutput = effectiveIo;
+      effectiveOutput = effectiveIo;
       if (!spec.foreground() && effectiveOutput == null) {
         throw denied("Caller IO is not initialized");
       }
       List<LaunchRequest> rawStages = spec.stages();
       int n = rawStages.size();
-      List<ManagedPipeline.PreparedStage> preparedStages = new ArrayList<>(n);
+      preparedStages = new ArrayList<>(n);
       String ownerDispatcher = shellDispatcher;
       for (int i = 0; i < n; i++) {
         LaunchRequest req = rawStages.get(i);
@@ -442,15 +502,30 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
         preparedStages.add(preparePipelineStage(req, n, ownerDispatcher));
       }
       processAuthorized();
+      if (scriptCaller && scriptLoop != null && (scriptLoop.exitRequested() || scriptLoop.isClosing())) {
+        throw callerStopped();
+      }
       if (spec.foreground() && (vts.foreground(terminal) != caller || vts.closing(terminal))) {
         throw denied("Foreground pipeline requires the running foreground shell");
       }
-      JVK childKernel = processKernel != null ? processKernel : kernel;
-      ManagedPipeline.StageStarter starter =
+      // Register stop hook and in-flight gate BEFORE stage 0 spawns so owner close cancels dispatch.
+      activePipelineStopHooks.add(stopHook);
+      inFlightPipelineStarts.add(startGate);
+      childKernel = processKernel != null ? processKernel : kernel;
+      starter =
           customStarter != null
               ? customStarter
               : (idx, rec, stage, io, childApi) ->
-                  provider.start(rec, stage.launch() == null ? stage.profile() : null, io, childApi, stage.launch());
+                  provider.start(
+                      rec,
+                      stage.launch() == null ? stage.profile() : null,
+                      io,
+                      childApi,
+                      stage.launch());
+    }
+
+    Runnable unregisterHook = () -> activePipelineStopHooks.remove(stopHook);
+    try {
       ManagedPipeline pipeline =
           ManagedPipeline.start(
               this,
@@ -462,6 +537,8 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
               spec,
               preparedStages,
               table,
+              stopSignal,
+              unregisterHook,
               (idx, pid) -> {
                 var stage = preparedStages.get(idx);
                 var childApi =
@@ -473,8 +550,11 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
                         spec.foreground() ? terminal : -1L,
                         pid,
                         false);
-                if (stage.tboxReadOnly()) {
+                if (stage.tshScript()) {
+                  childApi.forScript(kernel, stage.request().classpath());
+                } else if (stage.tboxReadOnly()) {
                   childApi.appletInspection = true;
+                  childApi.inspectionOwner = caller;
                   childApi.kernel = kernel;
                 } else if (stage.python()) {
                   if (childKernel != null) childApi.forManagedProcesses(childKernel);
@@ -489,7 +569,15 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
                 return exec;
               });
       activePipelines.add(pipeline);
+      if (pipeline.isFinished()) {
+        activePipelines.remove(pipeline);
+      } else if (isClosing()) {
+        pipeline.ownerClosed();
+      }
       return pipeline;
+    } finally {
+      inFlightPipelineStarts.remove(startGate);
+      startGate.complete(null);
     }
   }
 
@@ -501,12 +589,26 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
     }
     if (JavaScriptRuntime.isShellEntry(entry)
         || JavaScriptRuntime.TBOX_SHUTDOWN_ENTRY.equals(entry)
+        || JavaScriptRuntime.TBOX_TOP_ENTRY.equals(entry)
         || (!ownerDispatcher.isEmpty()
             && (entry.equals(ownerDispatcher + ":tsh")
                 || entry.equals(ownerDispatcher + ":esh")
                 || entry.equals(ownerDispatcher + ":shutdown")))) {
       throw new KernelException(
           ErrorCode.CONFIG_ERROR, "Terminal lifecycle target cannot run in a pipeline: " + entry);
+    }
+    if (JavaScriptRuntime.isScriptEntry(entry)) {
+      boolean distribution =
+          (allowed || scriptCaller)
+              && kernel != null
+              && !ownerDispatcher.isEmpty()
+              && ("tbox".equals(ownerDispatcher) || "js".equals(ownerDispatcher))
+              && kernel.sameDistribution(shellClasspath, request);
+      if (!distribution) {
+        throw denied(entry + " requires TBox shell or script authority");
+      }
+      var launch = provider.prepareTshScript(request, request.classpath().get(0), null);
+      return new ManagedPipeline.PreparedStage(request, null, launch, false, false, true);
     }
     boolean python = entry.equals(RuntimeProvider.PYTHON_ENTRY);
     boolean wasm = entry.equals(RuntimeProvider.WASM_ENTRY);
@@ -543,20 +645,21 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
               ErrorCode.CONFIG_ERROR, "Python REPL cannot run in a multi-stage pipeline");
         }
       }
-      return new ManagedPipeline.PreparedStage(normalized, null, launch, false, python);
+      return new ManagedPipeline.PreparedStage(normalized, null, launch, false, python, false);
     }
     if (JavaScriptRuntime.isTboxAppletEntry(entry)) {
       boolean distribution =
-          allowed
+          (allowed || scriptCaller)
               && kernel != null
               && !ownerDispatcher.isEmpty()
               && ("tbox".equals(ownerDispatcher) || "js".equals(ownerDispatcher))
               && kernel.sameDistribution(shellClasspath, request);
       if (!distribution) {
-        throw denied(entry + " requires TBox shell authority");
+        throw denied(entry + " requires TBox shell or script authority");
       }
       var launch = provider.prepareTboxApplet(request, request.classpath().get(0), null);
-      return new ManagedPipeline.PreparedStage(request, null, launch, true, false);
+      boolean readOnlyPs = JavaScriptRuntime.TBOX_PS_ENTRY.equals(entry);
+      return new ManagedPipeline.PreparedStage(request, null, launch, readOnlyPs, false, false);
     }
     // Java (Espresso) stage
     if (!EspressoRuntime.isAvailable()) {
@@ -573,7 +676,7 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
                   throw denied("Guest JavaHome selection requires JVK authority");
                 });
     return new ManagedPipeline.PreparedStage(
-        prepared.request(), prepared.profile(), null, false, false);
+        prepared.request(), prepared.profile(), null, false, false, false);
   }
 
   private ManagedPipeline.Spec parsePipelineSpec(Value value) {
@@ -652,6 +755,7 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
       boolean wasm = entry.equals(RuntimeProvider.WASM_ENTRY);
       boolean script = python || wasm || entry.equals(RuntimeProvider.JAVASCRIPT_ENTRY);
       boolean tboxApplet = JavaScriptRuntime.isTboxAppletEntry(entry);
+      boolean tboxScript = JavaScriptRuntime.isScriptEntry(entry);
       String language = python ? "Python" : wasm ? "WebAssembly" : "JavaScript";
       JvpRuntime.Launch scriptLaunch = null;
       RuntimeProfile profile = null;
@@ -660,6 +764,13 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
         request = new LaunchRequest(entry, request.argv(), request.cwd(), request.environment(),
             List.of(), request.stdoutPath(), request.stdoutAppend(),
             request.stderrPath(), request.stderrAppend());
+      } else if (tboxScript) {
+        if (!shellCaller || !allowed || kernel == null
+            || !("tbox".equals(shellDispatcher) || "js".equals(shellDispatcher))
+            || !kernel.sameDistribution(shellClasspath, request)) {
+          throw denied(entry + " requires foreground TBox shell authority");
+        }
+        scriptLaunch = provider.prepareTshScript(request, request.classpath().get(0), null);
       } else {
         if (!allowed && (!request.runtimeId().equals(table.inspect(caller).request().runtimeId())
             || JavaInvocation.selectsHome(request)))
@@ -691,19 +802,21 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
             || (distribution && request.argv().get(0).equals(ownerDispatcher + ":shutdown"));
         if (tboxApplet && (!jsDistribution || vts.foreground(terminal) != caller || vts.closing(terminal)))
           throw denied(entry + " requires foreground TBox shell authority");
+        if (tboxScript && (vts.foreground(terminal) != caller || vts.closing(terminal)))
+          throw denied(entry + " requires foreground TBox shell authority");
         boolean tboxForeground = tboxApplet && !tboxShutdown;
-        boolean outputApplet = !tboxApplet && distribution && request.redirectsOutput()
+        boolean outputApplet = !tboxApplet && !tboxScript && distribution && request.redirectsOutput()
             && request.argv().get(0).startsWith(ownerDispatcher + ":");
-        boolean foregroundChild = nested || script || tboxForeground;
+        boolean foregroundChild = nested || script || tboxForeground || tboxScript;
         var child = table.spawn(caller, request);
         boolean foregroundAttached = false;
         try {
           // Output inheritance grants neither terminal input nor foreground/control authority.
           var output = effectiveIo;
-          if (!script && !tboxForeground && output == null) throw denied("Caller IO is not initialized");
+          if (!script && !tboxForeground && !tboxScript && output == null) throw denied("Caller IO is not initialized");
           var childApi = new JvkProcessApi(table, provider, profiles, vts,
               foregroundChild || shutdown ? terminal : -1, child.pid(), nested);
-          if (!script && !tboxApplet && terminalKernel != null) childApi.forTerminals(terminalKernel);
+          if (!script && !tboxApplet && !tboxScript && terminalKernel != null) childApi.forTerminals(terminalKernel);
           if (entry.equals(RuntimeProvider.PYTHON_ENTRY)) {
             JVK childKernel = processKernel != null ? processKernel : kernel;
             if (childKernel != null) childApi.forManagedProcesses(childKernel);
@@ -720,9 +833,10 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
             childApi.appletInspection = true;
             childApi.kernel = kernel;
           }
+          if (tboxScript) childApi.forScript(kernel, request.classpath());
           if (nested) childApi.forShell(kernel, ownerDispatcher, request.classpath());
           if (shutdown) childApi.forShutdown(kernel);
-          if (nested || tboxForeground) {
+          if (nested || tboxForeground || tboxScript) {
             vts.pushForeground(terminal, caller, child.pid());
             foregroundAttached = true;
           }
@@ -1099,12 +1213,29 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
       long foreground = inspectionOwner >= 0 ? inspectionOwner : caller;
       long inspectionTerminal = inspectionOwner >= 0
           ? kernel.processTerminal(inspectionOwner) : terminal;
+      boolean ownerRunning =
+          inspectionOwner >= 0 && table.inspect(inspectionOwner).state() == ProcessState.RUNNING;
+      boolean terminalOk;
+      if (inspectionTerminal >= 0) {
+        long activeFg = vts.foreground(inspectionTerminal);
+        terminalOk =
+            activeFg == foreground
+                || (appletInspection
+                    && (activeFg == caller
+                        || (activeFg > 0 && table.inspect(activeFg).parentPid() == foreground)));
+      } else {
+        terminalOk = appletInspection && ownerRunning;
+      }
       if (table.inspect(caller).state() != ProcessState.RUNNING
-          || inspectionOwner >= 0 && table.inspect(inspectionOwner).state() != ProcessState.RUNNING
-          || vts.foreground(inspectionTerminal) != foreground) {
+          || (inspectionOwner >= 0 && !ownerRunning)
+          || !terminalOk) {
         throw denied("Caller is not running foreground");
       }
     }
+    return processListProjection();
+  }
+
+  private Object processListProjection() {
     Object[] rows =
         table.records().stream()
             .map(
@@ -1181,24 +1312,65 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
     // Complete outside the lock, before owned cleanup can block.
     closeFuture.complete(null);
     try {
+      var pipelineSnapshot = new java.util.LinkedHashSet<>(activePipelines);
       for (var endpoint : processEndpoints) endpoint.ownerClosed();
       for (var proc : pythonProcesses) proc.ownerClosed();
-      for (var pipeline : activePipelines) pipeline.ownerClosed();
+      for (var hook : activePipelineStopHooks) hook.run();
+      for (var pipeline : pipelineSnapshot) pipeline.ownerClosed();
       for (var frontend : frontends) frontend.ownerClosed();
       frontends.clear();
       if (w != null) w.close();
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(11);
+      for (var gate : List.copyOf(inFlightPipelineStarts)) {
+        gate.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+      }
+      // Include any pipeline registered just before its startGate finished.
+      for (var pipeline : List.copyOf(activePipelines)) {
+        pipelineSnapshot.add(pipeline);
+        pipeline.ownerClosed();
+      }
       if (processKernel != null) {
         for (long pid : children.keySet()) {
           if (!table.inspect(pid).state().terminal()) processKernel.stopOwnedChild(caller, pid);
         }
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        for (var completion : children.values()) {
-          completion.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+      }
+      String pipelineCleanupFailure = null;
+      for (var pipeline : pipelineSnapshot) {
+        var res = pipeline.completionFuture().get(
+            Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+        if ("CLEANUP_FAILED".equals(res.error()) && pipelineCleanupFailure == null) {
+          pipelineCleanupFailure = res.message();
+        }
+      }
+      List<Long> unconfirmedChildren = new ArrayList<>();
+      Throwable firstChildFailure = null;
+      if (processKernel != null) {
+        for (var entry : children.entrySet()) {
+          try {
+            entry.getValue().get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+          } catch (ExecutionException | TimeoutException childFail) {
+            unconfirmedChildren.add(entry.getKey());
+            if (firstChildFailure == null) {
+              firstChildFailure = childFail.getCause() == null ? childFail : childFail.getCause();
+            }
+          }
         }
       }
       processEndpoints.clear();
       pythonProcesses.clear();
+      activePipelineStopHooks.clear();
       activePipelines.clear();
+      if (pipelineCleanupFailure != null || !unconfirmedChildren.isEmpty()) {
+        String message = pipelineCleanupFailure != null
+            ? "CLEANUP_FAILED: " + pipelineCleanupFailure
+            : "CLEANUP_FAILED: Unconfirmed child cleanup for PIDs " + unconfirmedChildren;
+        if (pipelineCleanupFailure != null && !unconfirmedChildren.isEmpty()) {
+          message += " (unconfirmed child PIDs " + unconfirmedChildren + ")";
+        }
+        var failure = new KernelException(ErrorCode.TIMEOUT, message, firstChildFailure);
+        ownedCleanup.completeExceptionally(failure);
+        throw failure;
+      }
       ownedCleanup.complete(null);
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();

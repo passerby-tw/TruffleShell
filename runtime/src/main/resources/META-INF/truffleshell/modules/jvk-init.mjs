@@ -6,5 +6,7 @@ export const readBootResource = (logicalName) => bridge.readBootResource(logical
 export const initialCwd = () => bridge.initialCwd();
 export const initialEnv = () => bridge.initialEnv();
 export const bootClasspath = () => bridge.bootClasspath();
+export const initArgs = () => bridge.initArgs();
 export const createTerminal = (spec) => bridge.createTerminal(spec);
+export const runOneShotScript = (spec) => bridge.runOneShotScript(spec);
 export const awaitShutdown = () => bridge.awaitShutdown();
