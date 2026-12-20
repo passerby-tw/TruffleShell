@@ -10,6 +10,9 @@ import java.io.OutputStream;
 import java.io.PrintStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -21,6 +24,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -57,6 +61,19 @@ public final class WebConsole implements AutoCloseable {
   private static final Pattern JSON_INT_PATTERN =
       Pattern.compile("\"([a-zA-Z0-9_]+)\"\\s*:\\s*(-?\\d+)");
 
+  private static final Set<String> ACE_ALLOWED_FILES =
+      Set.of(
+          "ace.js",
+          "ext-searchbox.js",
+          "theme-tomorrow_night.js",
+          "mode-java.js",
+          "mode-javascript.js",
+          "mode-json.js",
+          "mode-markdown.js",
+          "mode-python.js",
+          "mode-sh.js",
+          "mode-text.js");
+
   private final JVK kernel;
   private final LaunchRequest initRequest;
   private final PrintStream diagnostics;
@@ -64,6 +81,8 @@ public final class WebConsole implements AutoCloseable {
   private final int actualPort;
   private final String expectedHost;
   private final String expectedOrigin;
+  private final WebFileService fileService;
+  private final Map<String, byte[]> aceAssets;
   private final byte[] indexHtml;
   private final byte[] appJs;
   private final byte[] styleCss;
@@ -131,6 +150,8 @@ public final class WebConsole implements AutoCloseable {
     this.xtermJs = Files.readAllBytes(shareWeb.resolve("xterm.js"));
     this.xtermCss = Files.readAllBytes(shareWeb.resolve("xterm.css"));
     this.addonFitJs = Files.readAllBytes(shareWeb.resolve("addon-fit.js"));
+    this.fileService = new WebFileService(initRequest.cwd());
+    this.aceAssets = loadAceAssets(shareWeb.resolve("ace"));
 
     SecureRandom rng = new SecureRandom();
     byte[] rawLogin = new byte[16];
@@ -151,6 +172,8 @@ public final class WebConsole implements AutoCloseable {
     server.createContext("/vendor/xterm.js", ex -> serveStatic(ex, "application/javascript; charset=utf-8", xtermJs));
     server.createContext("/vendor/xterm.css", ex -> serveStatic(ex, "text/css; charset=utf-8", xtermCss));
     server.createContext("/vendor/addon-fit.js", ex -> serveStatic(ex, "application/javascript; charset=utf-8", addonFitJs));
+    server.createContext("/vendor/ace/", this::handleAceAsset);
+    server.createContext("/api/file", this::handleFile);
     server.createContext("/api/session", this::handleSessionExchange);
     server.createContext("/api/events", this::handleEvents);
     server.createContext("/api/vt", this::handleVt);
@@ -206,20 +229,24 @@ public final class WebConsole implements AutoCloseable {
   private boolean checkBearer(HttpExchange ex) throws IOException {
     byte[] expected = sessionBearerBytes;
     if (expected == null || sessionRevoked || closed.get()) {
-      sendJson(ex, 403, "{\"error\":\"FORBIDDEN\",\"message\":\"No active session\"}");
-      return false;
+      return rejectBearer(ex, "No active session");
     }
     String auth = ex.getRequestHeaders().getFirst("Authorization");
     if (auth == null || !auth.startsWith("Bearer ")) {
-      sendJson(ex, 403, "{\"error\":\"FORBIDDEN\",\"message\":\"Bearer token required\"}");
-      return false;
+      return rejectBearer(ex, "Bearer token required");
     }
     byte[] provided = auth.substring("Bearer ".length()).getBytes(StandardCharsets.US_ASCII);
     if (provided.length != expected.length || !MessageDigest.isEqual(expected, provided)) {
-      sendJson(ex, 403, "{\"error\":\"FORBIDDEN\",\"message\":\"Invalid bearer token\"}");
-      return false;
+      return rejectBearer(ex, "Invalid bearer token");
     }
     return true;
+  }
+
+  private static boolean rejectBearer(HttpExchange ex, String message) throws IOException {
+    // A file permission error can also return 403, but does not invalidate the session.
+    ex.getResponseHeaders().set("WWW-Authenticate", "Bearer");
+    sendJson(ex, 403, "{\"error\":\"FORBIDDEN\",\"message\":\"" + escapeJson(message) + "\"}");
+    return false;
   }
 
   private void handleRoot(HttpExchange ex) throws IOException {
@@ -814,6 +841,202 @@ public final class WebConsole implements AutoCloseable {
       out[i * 2 + 1] = digits[v & 0x0f];
     }
     return new String(out);
+  }
+
+  private void handleAceAsset(HttpExchange ex) throws IOException {
+    String path = ex.getRequestURI().getPath();
+    String prefix = "/vendor/ace/";
+    if (!path.startsWith(prefix)) {
+      applySecurityHeaders(ex.getResponseHeaders());
+      sendJson(ex, 404, "{\"error\":\"NOT_FOUND\"}");
+      return;
+    }
+    String name = path.substring(prefix.length());
+    byte[] data = aceAssets.get(name);
+    if (data == null || !ACE_ALLOWED_FILES.contains(name)) {
+      applySecurityHeaders(ex.getResponseHeaders());
+      sendJson(ex, 404, "{\"error\":\"NOT_FOUND\"}");
+      return;
+    }
+    serveStatic(ex, "application/javascript; charset=utf-8", data);
+  }
+
+  private void handleFile(HttpExchange ex) throws IOException {
+    applySecurityHeaders(ex.getResponseHeaders());
+    if (!"/api/file".equals(ex.getRequestURI().getPath())) {
+      sendJson(ex, 404, "{\"error\":\"NOT_FOUND\"}");
+      return;
+    }
+    String method = ex.getRequestMethod();
+    if ("GET".equals(method)) {
+      if (!checkHostAndOrigin(ex, false) || !checkBearer(ex)) return;
+      String rawPath;
+      try {
+        rawPath = parseSinglePathQuery(ex.getRequestURI().getRawQuery());
+      } catch (WebFileService.FileApiException badQuery) {
+        sendFileError(ex, badQuery);
+        return;
+      }
+      try {
+        WebFileService.FileView view = fileService.readFile(rawPath);
+        String json =
+            "{\"path\":\"" + WebFileService.escapeJsonFull(view.path())
+                + "\",\"content\":\"" + WebFileService.escapeJsonFull(view.content())
+                + "\",\"mtimeMillis\":" + view.mtimeMillis()
+                + ",\"sha256\":\"" + view.sha256()
+                + "\",\"readonly\":" + view.readonly()
+                + ",\"bom\":" + view.bom()
+                + ",\"eol\":\"" + view.eol().name() + "\"}";
+        sendJson(ex, 200, json);
+      } catch (WebFileService.FileApiException api) {
+        sendFileError(ex, api);
+      }
+    } else if ("PUT".equals(method)) {
+      if (!checkHostAndOrigin(ex, true) || !checkBearer(ex)) return;
+      if (!isJsonContentType(ex.getRequestHeaders().getFirst("Content-Type"))) {
+        sendJson(
+            ex,
+            415,
+            "{\"error\":\"UNSUPPORTED_MEDIA_TYPE\",\"message\":\"Content-Type must be application/json\"}");
+        return;
+      }
+      byte[] body = readBoundedBody(ex, WebFileService.MAX_PUT_BODY_BYTES);
+      if (body == null) {
+        sendJson(
+            ex,
+            413,
+            "{\"error\":\"PAYLOAD_TOO_LARGE\",\"message\":\"Request exceeds 7 MiB limit\"}");
+        return;
+      }
+      try {
+        WebFileService.PutRequest req = WebFileService.parsePutRequest(body);
+        WebFileService.FileSaved saved = fileService.writeFile(req);
+        String json =
+            "{\"path\":\"" + WebFileService.escapeJsonFull(saved.path())
+                + "\",\"mtimeMillis\":" + saved.mtimeMillis()
+                + ",\"sha256\":\"" + saved.sha256()
+                + "\",\"bom\":" + saved.bom()
+                + ",\"eol\":\"" + saved.eol().name() + "\"}";
+        sendJson(ex, saved.created() ? 201 : 200, json);
+      } catch (WebFileService.FileApiException api) {
+        sendFileError(ex, api);
+      }
+    } else {
+      sendJson(ex, 405, "{\"error\":\"METHOD_NOT_ALLOWED\"}");
+    }
+  }
+
+  private static boolean isJsonContentType(String contentType) {
+    if (contentType == null) return false;
+    String[] parts = contentType.split(";", -1);
+    String mediaType = parts[0].trim().toLowerCase(java.util.Locale.ROOT);
+    if (!"application/json".equals(mediaType)) return false;
+    for (int i = 1; i < parts.length; i++) {
+      String param = parts[i].trim();
+      if (param.isEmpty()) continue;
+      int eq = param.indexOf('=');
+      if (eq <= 0) return false;
+      String name = param.substring(0, eq).trim().toLowerCase(java.util.Locale.ROOT);
+      String value = param.substring(eq + 1).trim();
+      if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+        value = value.substring(1, value.length() - 1);
+      }
+      if ("charset".equals(name) && !"utf-8".equalsIgnoreCase(value)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private void sendFileError(HttpExchange ex, WebFileService.FileApiException api)
+      throws IOException {
+    StringBuilder sb = new StringBuilder(128);
+    sb.append("{\"error\":\"").append(WebFileService.escapeJsonFull(api.code()))
+        .append("\",\"message\":\"").append(WebFileService.escapeJsonFull(api.getMessage()))
+        .append("\"");
+    if (api.status() == 404 && api.createPath() != null) {
+      sb.append(",\"canCreate\":true,\"path\":\"")
+          .append(WebFileService.escapeJsonFull(api.createPath())).append('"');
+    }
+    sb.append('}');
+    sendJson(ex, api.status(), sb.toString());
+  }
+
+  private static String parseSinglePathQuery(String rawQuery) {
+    if (rawQuery == null || rawQuery.isEmpty()) {
+      throw new WebFileService.FileApiException(400, "INVALID_PATH", "path query parameter required");
+    }
+    String found = null;
+    for (String pair : rawQuery.split("&", -1)) {
+      if (pair.isEmpty()) {
+        throw new WebFileService.FileApiException(400, "INVALID_PATH", "Empty query parameter");
+      }
+      int eq = pair.indexOf('=');
+      if (eq <= 0) {
+        throw new WebFileService.FileApiException(400, "INVALID_PATH", "Malformed query parameter");
+      }
+      String key = decodeStrictQueryComponent(pair.substring(0, eq));
+      if (!"path".equals(key)) {
+        throw new WebFileService.FileApiException(400, "INVALID_PATH", "Unsupported query parameter");
+      }
+      if (found != null) {
+        throw new WebFileService.FileApiException(400, "INVALID_PATH", "Duplicate path parameter");
+      }
+      found = decodeStrictQueryComponent(pair.substring(eq + 1));
+    }
+    if (found == null || found.isEmpty()) {
+      throw new WebFileService.FileApiException(400, "INVALID_PATH", "path query parameter required");
+    }
+    return found;
+  }
+
+  private static String decodeStrictQueryComponent(String encoded) {
+    ByteArrayOutputStream bytes = new ByteArrayOutputStream(encoded.length());
+    for (int i = 0; i < encoded.length(); i++) {
+      char c = encoded.charAt(i);
+      if (c == '+') {
+        bytes.write(' ');
+      } else if (c == '%') {
+        if (i + 2 >= encoded.length()) {
+          throw new WebFileService.FileApiException(400, "INVALID_PATH", "Incomplete percent-escape");
+        }
+        int hi = Character.digit(encoded.charAt(i + 1), 16);
+        int lo = Character.digit(encoded.charAt(i + 2), 16);
+        if (hi < 0 || lo < 0) {
+          throw new WebFileService.FileApiException(400, "INVALID_PATH", "Invalid percent-escape");
+        }
+        bytes.write((hi << 4) | lo);
+        i += 2;
+      } else if (c < 0x80) {
+        bytes.write(c);
+      } else {
+        throw new WebFileService.FileApiException(400, "INVALID_PATH", "Non-ASCII query character");
+      }
+    }
+    try {
+      return StandardCharsets.UTF_8
+          .newDecoder()
+          .onMalformedInput(CodingErrorAction.REPORT)
+          .onUnmappableCharacter(CodingErrorAction.REPORT)
+          .decode(ByteBuffer.wrap(bytes.toByteArray()))
+          .toString();
+    } catch (CharacterCodingException badUtf8) {
+      throw new WebFileService.FileApiException(400, "INVALID_PATH", "Invalid UTF-8 in query");
+    }
+  }
+
+  private static Map<String, byte[]> loadAceAssets(Path aceDir) throws IOException {
+    Map<String, byte[]> map = new HashMap<>();
+    if (!Files.isDirectory(aceDir)) {
+      return map;
+    }
+    for (String name : ACE_ALLOWED_FILES) {
+      Path file = aceDir.resolve(name);
+      if (Files.isRegularFile(file)) {
+        map.put(name, Files.readAllBytes(file));
+      }
+    }
+    return map;
   }
 
   private static boolean isJlineAvailable() {

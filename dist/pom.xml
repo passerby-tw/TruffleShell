@@ -26,6 +26,18 @@
     <addon.fit.sha256>bdaefa370b1bfc42ee88d46fe6072400902a4d4b2d45cd93438dda9b23c97089</addon.fit.sha256>
     <xterm.license.sha256>b569f629d00f2626a8100df2a1798210535621e42164dfd426a6fe5aac7b0ccd</xterm.license.sha256>
     <jline.license.sha256>44e55d448e3324fa5b8f26b42556ee4a758aa27bbcb86babe32c144b5aa11ac0</jline.license.sha256>
+    <ace.version>1.45.2</ace.version>
+    <ace.js.sha256>6430923a29a3d30f94eb321700a56ec12cb8060270831632087d166bbac7aca9</ace.js.sha256>
+    <ace.license.sha256>850f545c5254e8c08204edb2a6d50bbb72727c38a82982c17a84bebf6064cdf8</ace.license.sha256>
+    <ace.searchbox.sha256>427ec52caf01e02536f8429adeb2baee82cdd122f2c25cf01663959734019773</ace.searchbox.sha256>
+    <ace.theme.sha256>757fb017f0ff7a6f2b47f30a3ff7bd6211529deceebf07909d4647ae1175a38a</ace.theme.sha256>
+    <ace.mode.java.sha256>2f466b1df3d16e2d239f655c8012b68fcc702c540e8edbe176824330e60e4e69</ace.mode.java.sha256>
+    <ace.mode.javascript.sha256>6d0f956ad8f0c3b629b5adf5448a4d9fa1685c38ef0169ea0bbd1381c5cf8fea</ace.mode.javascript.sha256>
+    <ace.mode.json.sha256>010feab73fd75cfcdee30cdc71bdcc868e4f914465a59a7141c5ee4983a8afec</ace.mode.json.sha256>
+    <ace.mode.markdown.sha256>e9dddda7178ca77810531a4ba029d29bfe63fb4c0ec60269e0500ffa6deef090</ace.mode.markdown.sha256>
+    <ace.mode.python.sha256>88eba07c61f5168ebef54323f6e2d31f7e129c05954ea6aa5a3b0a04a2b03aad</ace.mode.python.sha256>
+    <ace.mode.sh.sha256>0812522a4816737d29a89b601db7f8d603ad1809fd34cd25a31f00d3b731aa54</ace.mode.sh.sha256>
+    <ace.mode.text.sha256>075a664f8a886a947294bb56ae32b8a9908bf8716f600ec2710213c60db5de19</ace.mode.text.sha256>
     <python.lib.artifacts>python-language,python-resources,regex,icu4j,xz,profiler-tool,json</python.lib.artifacts>
   </properties>
   <dependencies>
@@ -144,6 +156,7 @@
                     <include>addon-fit.js</include>
                     <include>XTERM-LICENSE</include>
                     <include>JLINE-LICENSE</include>
+                    <include>ace/*</include>
                   </includes>
                 </fileset>
               </filesets>
@@ -416,6 +429,41 @@
                     <get src="https://raw.githubusercontent.com/jline/jline3/jline-parent-${jline.version}/LICENSE.txt"
                          dest="${web.cache}/JLINE-LICENSE" maxtime="120" quiet="true"
                          unless:set="web.has.jline.license"/>
+                    <property name="ace.cache" location="${web.cache}/ace"/>
+                    <mkdir dir="${ace.cache}"/>
+                    <available file="${ace.cache}/ace.js" type="file" property="ace.has.core"/>
+                    <available file="${ace.cache}/ACE-LICENSE" type="file" property="ace.has.license"/>
+                    <available file="${ace.cache}/ext-searchbox.js" type="file" property="ace.has.searchbox"/>
+                    <available file="${ace.cache}/theme-tomorrow_night.js" type="file" property="ace.has.theme"/>
+                    <available file="${ace.cache}/mode-java.js" type="file" property="ace.has.mode.java"/>
+                    <available file="${ace.cache}/mode-javascript.js" type="file" property="ace.has.mode.javascript"/>
+                    <available file="${ace.cache}/mode-json.js" type="file" property="ace.has.mode.json"/>
+                    <available file="${ace.cache}/mode-markdown.js" type="file" property="ace.has.mode.markdown"/>
+                    <available file="${ace.cache}/mode-python.js" type="file" property="ace.has.mode.python"/>
+                    <available file="${ace.cache}/mode-sh.js" type="file" property="ace.has.mode.sh"/>
+                    <available file="${ace.cache}/mode-text.js" type="file" property="ace.has.mode.text"/>
+                    <get src="https://cdn.jsdelivr.net/npm/ace-builds@${ace.version}/src-min-noconflict/ace.js"
+                         dest="${ace.cache}/ace.js" maxtime="120" quiet="true" unless:set="ace.has.core"/>
+                    <get src="https://cdn.jsdelivr.net/npm/ace-builds@${ace.version}/LICENSE"
+                         dest="${ace.cache}/ACE-LICENSE" maxtime="120" quiet="true" unless:set="ace.has.license"/>
+                    <get src="https://cdn.jsdelivr.net/npm/ace-builds@${ace.version}/src-min-noconflict/ext-searchbox.js"
+                         dest="${ace.cache}/ext-searchbox.js" maxtime="120" quiet="true" unless:set="ace.has.searchbox"/>
+                    <get src="https://cdn.jsdelivr.net/npm/ace-builds@${ace.version}/src-min-noconflict/theme-tomorrow_night.js"
+                         dest="${ace.cache}/theme-tomorrow_night.js" maxtime="120" quiet="true" unless:set="ace.has.theme"/>
+                    <get src="https://cdn.jsdelivr.net/npm/ace-builds@${ace.version}/src-min-noconflict/mode-java.js"
+                         dest="${ace.cache}/mode-java.js" maxtime="120" quiet="true" unless:set="ace.has.mode.java"/>
+                    <get src="https://cdn.jsdelivr.net/npm/ace-builds@${ace.version}/src-min-noconflict/mode-javascript.js"
+                         dest="${ace.cache}/mode-javascript.js" maxtime="120" quiet="true" unless:set="ace.has.mode.javascript"/>
+                    <get src="https://cdn.jsdelivr.net/npm/ace-builds@${ace.version}/src-min-noconflict/mode-json.js"
+                         dest="${ace.cache}/mode-json.js" maxtime="120" quiet="true" unless:set="ace.has.mode.json"/>
+                    <get src="https://cdn.jsdelivr.net/npm/ace-builds@${ace.version}/src-min-noconflict/mode-markdown.js"
+                         dest="${ace.cache}/mode-markdown.js" maxtime="120" quiet="true" unless:set="ace.has.mode.markdown"/>
+                    <get src="https://cdn.jsdelivr.net/npm/ace-builds@${ace.version}/src-min-noconflict/mode-python.js"
+                         dest="${ace.cache}/mode-python.js" maxtime="120" quiet="true" unless:set="ace.has.mode.python"/>
+                    <get src="https://cdn.jsdelivr.net/npm/ace-builds@${ace.version}/src-min-noconflict/mode-sh.js"
+                         dest="${ace.cache}/mode-sh.js" maxtime="120" quiet="true" unless:set="ace.has.mode.sh"/>
+                    <get src="https://cdn.jsdelivr.net/npm/ace-builds@${ace.version}/src-min-noconflict/mode-text.js"
+                         dest="${ace.cache}/mode-text.js" maxtime="120" quiet="true" unless:set="ace.has.mode.text"/>
                   </target>
                 </configuration>
               </execution>
@@ -467,6 +515,64 @@
                         <include name="addon-fit.js"/>
                         <include name="XTERM-LICENSE"/>
                         <include name="JLINE-LICENSE"/>
+                      </fileset>
+                    </copy>
+                    <property name="ace.cache" location="${web.cache}/ace"/>
+                    <fail message="Ace Editor assets unavailable in ${ace.cache}. Build online first or populate ace-builds ${ace.version} files.">
+                      <condition>
+                        <not>
+                          <and>
+                            <available file="${ace.cache}/ace.js" type="file"/>
+                            <available file="${ace.cache}/ACE-LICENSE" type="file"/>
+                            <available file="${ace.cache}/ext-searchbox.js" type="file"/>
+                            <available file="${ace.cache}/theme-tomorrow_night.js" type="file"/>
+                            <available file="${ace.cache}/mode-java.js" type="file"/>
+                            <available file="${ace.cache}/mode-javascript.js" type="file"/>
+                            <available file="${ace.cache}/mode-json.js" type="file"/>
+                            <available file="${ace.cache}/mode-markdown.js" type="file"/>
+                            <available file="${ace.cache}/mode-python.js" type="file"/>
+                            <available file="${ace.cache}/mode-sh.js" type="file"/>
+                            <available file="${ace.cache}/mode-text.js" type="file"/>
+                          </and>
+                        </not>
+                      </condition>
+                    </fail>
+                    <checksum file="${ace.cache}/ace.js" algorithm="SHA-256" property="actual.ace.js"/>
+                    <fail message="ace.js SHA-256 mismatch"><condition><not><equals arg1="${actual.ace.js}" arg2="${ace.js.sha256}"/></not></condition></fail>
+                    <checksum file="${ace.cache}/ACE-LICENSE" algorithm="SHA-256" property="actual.ace.license"/>
+                    <fail message="ACE-LICENSE SHA-256 mismatch"><condition><not><equals arg1="${actual.ace.license}" arg2="${ace.license.sha256}"/></not></condition></fail>
+                    <checksum file="${ace.cache}/ext-searchbox.js" algorithm="SHA-256" property="actual.ace.searchbox"/>
+                    <fail message="ext-searchbox.js SHA-256 mismatch"><condition><not><equals arg1="${actual.ace.searchbox}" arg2="${ace.searchbox.sha256}"/></not></condition></fail>
+                    <checksum file="${ace.cache}/theme-tomorrow_night.js" algorithm="SHA-256" property="actual.ace.theme"/>
+                    <fail message="theme-tomorrow_night.js SHA-256 mismatch"><condition><not><equals arg1="${actual.ace.theme}" arg2="${ace.theme.sha256}"/></not></condition></fail>
+                    <checksum file="${ace.cache}/mode-java.js" algorithm="SHA-256" property="actual.ace.mode.java"/>
+                    <fail message="mode-java.js SHA-256 mismatch"><condition><not><equals arg1="${actual.ace.mode.java}" arg2="${ace.mode.java.sha256}"/></not></condition></fail>
+                    <checksum file="${ace.cache}/mode-javascript.js" algorithm="SHA-256" property="actual.ace.mode.javascript"/>
+                    <fail message="mode-javascript.js SHA-256 mismatch"><condition><not><equals arg1="${actual.ace.mode.javascript}" arg2="${ace.mode.javascript.sha256}"/></not></condition></fail>
+                    <checksum file="${ace.cache}/mode-json.js" algorithm="SHA-256" property="actual.ace.mode.json"/>
+                    <fail message="mode-json.js SHA-256 mismatch"><condition><not><equals arg1="${actual.ace.mode.json}" arg2="${ace.mode.json.sha256}"/></not></condition></fail>
+                    <checksum file="${ace.cache}/mode-markdown.js" algorithm="SHA-256" property="actual.ace.mode.markdown"/>
+                    <fail message="mode-markdown.js SHA-256 mismatch"><condition><not><equals arg1="${actual.ace.mode.markdown}" arg2="${ace.mode.markdown.sha256}"/></not></condition></fail>
+                    <checksum file="${ace.cache}/mode-python.js" algorithm="SHA-256" property="actual.ace.mode.python"/>
+                    <fail message="mode-python.js SHA-256 mismatch"><condition><not><equals arg1="${actual.ace.mode.python}" arg2="${ace.mode.python.sha256}"/></not></condition></fail>
+                    <checksum file="${ace.cache}/mode-sh.js" algorithm="SHA-256" property="actual.ace.mode.sh"/>
+                    <fail message="mode-sh.js SHA-256 mismatch"><condition><not><equals arg1="${actual.ace.mode.sh}" arg2="${ace.mode.sh.sha256}"/></not></condition></fail>
+                    <checksum file="${ace.cache}/mode-text.js" algorithm="SHA-256" property="actual.ace.mode.text"/>
+                    <fail message="mode-text.js SHA-256 mismatch"><condition><not><equals arg1="${actual.ace.mode.text}" arg2="${ace.mode.text.sha256}"/></not></condition></fail>
+                    <mkdir dir="${espressh.distribution}/share/web/ace"/>
+                    <copy todir="${espressh.distribution}/share/web/ace" overwrite="true">
+                      <fileset dir="${ace.cache}">
+                        <include name="ace.js"/>
+                        <include name="ACE-LICENSE"/>
+                        <include name="ext-searchbox.js"/>
+                        <include name="theme-tomorrow_night.js"/>
+                        <include name="mode-java.js"/>
+                        <include name="mode-javascript.js"/>
+                        <include name="mode-json.js"/>
+                        <include name="mode-markdown.js"/>
+                        <include name="mode-python.js"/>
+                        <include name="mode-sh.js"/>
+                        <include name="mode-text.js"/>
                       </fileset>
                     </copy>
                   </target>

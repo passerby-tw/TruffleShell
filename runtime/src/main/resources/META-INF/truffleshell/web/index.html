@@ -25,10 +25,14 @@
     <header class="tab-bar">
       <div id="vt-tabs" class="vt-tabs" role="tablist"></div>
       <button id="btn-new-vt" class="bar-btn" type="button" title="New virtual terminal">+</button>
+      <button id="btn-edit-file" class="bar-btn" type="button" title="Open an absolute path or one relative to the startup directory">Edit</button>
       <div class="bar-spacer"></div>
+      <span id="editor-status" class="editor-status hidden"></span>
+      <button id="btn-save-file" class="bar-btn hidden" type="button" title="Save file (Ctrl-S)">Save</button>
+      <button id="btn-reload-file" class="bar-btn hidden" type="button" title="Reload file from disk">Reload</button>
       <span id="conn-status" class="conn-badge">connecting</span>
       <button id="btn-ctrl-c" class="bar-btn" type="button" title="Send interrupt (Ctrl-C)">Ctrl-C</button>
-      <button id="btn-close-vt" class="bar-btn" type="button" title="Close active VT">Close</button>
+      <button id="btn-close-vt" class="bar-btn" type="button" title="Close active tab">Close</button>
     </header>
 
     <div id="screen" class="screen"></div>
