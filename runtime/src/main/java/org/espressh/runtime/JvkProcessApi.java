@@ -50,6 +50,11 @@ public final class JvkProcessApi implements ProxyObject, AutoCloseable {
     return vts.readEditedLine(terminal, caller, prompt);
   }
 
+  boolean openEditor(String path) {
+    if (!shellCaller || terminal <= 0 || processKernel == null) return false;
+    return processKernel.openEditor(terminal, path);
+  }
+
   private JVK terminalKernel;
   private final Set<GuestTerminalEndpoint> frontends = ConcurrentHashMap.newKeySet();
 

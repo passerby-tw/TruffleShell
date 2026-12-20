@@ -11,6 +11,7 @@ const BUILTINS = new Set([
   "unset",
   "alias",
   "unalias",
+  "edit",
   "ps",
   "kill",
   "shutdown",
@@ -27,6 +28,7 @@ const STATEFUL_BUILTINS = new Set([
   "unset",
   "alias",
   "unalias",
+  "edit",
   "kill",
   "shutdown",
   "jobs",
@@ -322,6 +324,14 @@ function runBuiltin(words, cmd, isAsync) {
   }
   if (name === "echo") {
     sys.writeOut(words.slice(1).join(" ") + "\n");
+    return { exitShell: false, status: 0 };
+  }
+  if (name === "edit") {
+    if (words.length !== 2 || !words[1]) throw configError("edit expects a single file path");
+    const target = words[1];
+    // Preserve link/.. until WebFileService resolves the parent on the host filesystem.
+    const base = cwd.endsWith(path.sep) ? cwd : cwd + path.sep;
+    sys.openEditor(path.isAbsolute(target) ? target : base + target);
     return { exitShell: false, status: 0 };
   }
   if (name === "cd") {

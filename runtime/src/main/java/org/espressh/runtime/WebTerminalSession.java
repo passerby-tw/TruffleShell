@@ -173,6 +173,21 @@ final class WebTerminalSession {
     }
   }
 
+  /** Queue a host-generated open_editor event (never spoofable via stdout/stderr). */
+  boolean enqueueEditorOpen(String absPath) {
+    if (state != State.RUNNING || absPath == null || absPath.isEmpty()) return false;
+    byte[] payload =
+        ("{\"path\":\"" + WebFileService.escapeJsonFull(absPath) + "\"}")
+            .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    if (payload.length > MAX_CHUNK_BYTES) return false;
+    synchronized (ringLock) {
+      if (closedEventEmitted) return false;
+      appendLocked("open_editor", payload);
+    }
+    onOutputAvailable.run();
+    return true;
+  }
+
   /** Sequence numbers are contiguous, so replay never has to rescan the ring. */
   Event pollNextEvent(long afterSeq) {
     long seq;

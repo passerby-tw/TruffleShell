@@ -823,6 +823,22 @@ final class JavaScriptRuntime implements JvpRuntime {
     members.put("readLine", (ProxyExecutable) args ->
         readLine(api, io, args.length == 0 ? "" : args[0].asString()));
     members.put(
+        "openEditor",
+        (ProxyExecutable)
+            args -> {
+              if (args.length != 1 || !args[0].isString()) {
+                throw new IllegalArgumentException("CONFIG_ERROR: openEditor expects 1 path string");
+              }
+              String target = args[0].asString();
+              if (target.isEmpty()) {
+                throw new IllegalArgumentException("CONFIG_ERROR: edit requires a file path");
+              }
+              if (!api.openEditor(target)) {
+                throw new IllegalStateException("COMMAND_NOT_AVAILABLE: edit requires --web console");
+              }
+              return true;
+            });
+    members.put(
         "writeOut",
         (ProxyExecutable)
             args -> {

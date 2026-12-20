@@ -731,6 +731,14 @@
       vt.state = "CLEANUP_FAILED";
       vt.term.write("\r\n\x1b[31m[cleanup failed: inspect host diagnostics]\x1b[0m\r\n");
       renderTabs();
+    } else if (ev.type === "open_editor") {
+      try {
+        const bytes = decodeBase64(ev.data);
+        const payload = JSON.parse(new TextDecoder("utf-8").decode(bytes));
+        if (payload && typeof payload.path === "string" && payload.path.length > 0) {
+          void openFile(payload.path);
+        }
+      } catch (_) {}
     }
   }
 

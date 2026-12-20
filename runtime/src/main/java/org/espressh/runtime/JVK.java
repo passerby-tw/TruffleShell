@@ -40,6 +40,17 @@ public final class JVK implements AutoCloseable {
   private final Frontend bootFrontend;
   private boolean initialCreationAttempted;
   private volatile TerminalExecution initialTerminal;
+  private volatile java.util.function.BiFunction<Long, String, Boolean> editorOpener;
+
+  void setEditorOpener(java.util.function.BiFunction<Long, String, Boolean> opener) {
+    this.editorOpener = opener;
+  }
+
+  boolean openEditor(long terminalId, String path) {
+    var opener = this.editorOpener;
+    if (opener == null || terminalId <= 0 || path == null || path.isEmpty()) return false;
+    return Boolean.TRUE.equals(opener.apply(terminalId, path));
+  }
 
   public record Frontend(
       boolean hostConsole,

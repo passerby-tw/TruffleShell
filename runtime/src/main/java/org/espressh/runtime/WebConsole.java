@@ -113,6 +113,7 @@ public final class WebConsole implements AutoCloseable {
 
   private final AtomicLong nextVtId = new AtomicLong(1L);
   private final Map<Long, WebTerminalSession> sessions = new ConcurrentHashMap<>();
+  private final Map<Long, WebTerminalSession> sessionsByTerminalId = new ConcurrentHashMap<>();
   private final Object sseLock = new Object();
   // Only the owning handler closes its response. Closing a blocked response from
   // the timer or shutdown thread can block that thread on the same socket write.
@@ -180,9 +181,17 @@ public final class WebConsole implements AutoCloseable {
   }
 
   public void start() {
+    kernel.setEditorOpener(this::openEditorForTerminal);
     timer.scheduleWithFixedDelay(this::checkDeadlines, 1, 1, TimeUnit.SECONDS);
     server.start();
     diagnostics.println("Web console: " + url());
+  }
+
+  private boolean openEditorForTerminal(long terminalId, String path) {
+    if (closed.get() || sessionRevoked) return false;
+    WebTerminalSession vt = sessionsByTerminalId.get(terminalId);
+    if (vt == null || vt.state() != WebTerminalSession.State.RUNNING) return false;
+    return vt.enqueueEditorOpen(path);
   }
 
   public int port() {
@@ -517,8 +526,12 @@ public final class WebConsole implements AutoCloseable {
               pid, false, new VirtualTerminalService.Size(cols, rows), session.out(),
               session.err(), WebTerminalSession.INPUT_CAPACITY_BYTES, editor));
       session.attach(created.terminal(), created.execution().process().pid());
+      sessionsByTerminalId.put(created.terminal().id(), session);
       created.execution().cleanupCompletion().whenComplete(
-          (ignored, failure) -> finishSession(session, true, failure));
+          (ignored, failure) -> {
+            sessionsByTerminalId.remove(created.terminal().id(), session);
+            finishSession(session, true, failure);
+          });
       if (closed.get() || sessionRevoked) {
         loseFrontend(session);
         sendJson(ex, 403, "{\"error\":\"FORBIDDEN\",\"message\":\"Web console closing\"}");
@@ -707,6 +720,8 @@ public final class WebConsole implements AutoCloseable {
       sessionRevoked = true;
       sessionBearerBytes = null;
     }
+    kernel.setEditorOpener(null);
+    sessionsByTerminalId.clear();
     sessions.values().forEach(this::loseFrontend);
   }
 
@@ -732,6 +747,8 @@ public final class WebConsole implements AutoCloseable {
     }
     server.stop(0);
     timer.shutdownNow();
+    kernel.setEditorOpener(null);
+    sessionsByTerminalId.clear();
     sessions.values().forEach(this::loseFrontend);
     httpExecutor.shutdown();
   }

@@ -13,6 +13,7 @@ export const tryCloseTerminal = () => bridge.tryCloseTerminal();
 export const requestShutdown = () => bridge.requestShutdown();
 
 export const readLine = (prompt = "") => bridge.readLine(String(prompt));
+export const openEditor = (filePath) => bridge.openEditor(String(filePath));
 export const writeOut = (text) => bridge.writeOut(String(text));
 export const writeErr = (text) => bridge.writeErr(String(text));
 

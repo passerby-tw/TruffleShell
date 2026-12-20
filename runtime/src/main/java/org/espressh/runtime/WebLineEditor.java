@@ -27,7 +27,7 @@ import org.jline.utils.NonBlockingReader;
 final class WebLineEditor implements VirtualTerminalService.LineEditor, AutoCloseable {
   private static final List<String> DEFAULT_COMMANDS =
       List.of(
-          "alias", "cat", "cd", "echo", "exit", "export", "head", "jar", "java", "javac",
+          "alias", "cat", "cd", "echo", "edit", "exit", "export", "head", "jar", "java", "javac",
           "javadoc", "javap", "jobs", "js", "kill", "ls", "ps", "pwd", "python",
           "runtime", "shutdown", "sort", "tail", "top", "tsh", "unalias", "uniq", "unset",
           "wait", "wasm", "wc");
