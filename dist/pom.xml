@@ -25,6 +25,7 @@
     <xterm.css.sha256>ba8e6985669488981ccf40c0cefe3aba80722cb6c92de7ad628b0bd717faf2b6</xterm.css.sha256>
     <addon.fit.sha256>bdaefa370b1bfc42ee88d46fe6072400902a4d4b2d45cd93438dda9b23c97089</addon.fit.sha256>
     <xterm.license.sha256>b569f629d00f2626a8100df2a1798210535621e42164dfd426a6fe5aac7b0ccd</xterm.license.sha256>
+    <jline.license.sha256>44e55d448e3324fa5b8f26b42556ee4a758aa27bbcb86babe32c144b5aa11ac0</jline.license.sha256>
     <python.lib.artifacts>python-language,python-resources,regex,icu4j,xz,profiler-tool,json</python.lib.artifacts>
   </properties>
   <dependencies>
@@ -387,13 +388,45 @@
             <artifactId>maven-antrun-plugin</artifactId>
             <executions>
               <execution>
+                <id>download-web-xterm</id>
+                <phase>prepare-package</phase>
+                <goals><goal>run</goal></goals>
+                <configuration>
+                  <skip>${session.offline}</skip>
+                  <target xmlns:unless="ant:unless">
+                    <property name="web.cache" location="${maven.settings.localRepository}/truffleshell/web"/>
+                    <mkdir dir="${web.cache}"/>
+                    <available file="${web.cache}/xterm.js" type="file" property="web.has.xterm.js"/>
+                    <available file="${web.cache}/xterm.css" type="file" property="web.has.xterm.css"/>
+                    <available file="${web.cache}/addon-fit.js" type="file" property="web.has.addon.fit"/>
+                    <available file="${web.cache}/XTERM-LICENSE" type="file" property="web.has.xterm.license"/>
+                    <available file="${web.cache}/JLINE-LICENSE" type="file" property="web.has.jline.license"/>
+                    <get src="https://cdn.jsdelivr.net/npm/@xterm/xterm@${xterm.version}/lib/xterm.js"
+                         dest="${web.cache}/xterm.js" maxtime="120" quiet="true"
+                         unless:set="web.has.xterm.js"/>
+                    <get src="https://cdn.jsdelivr.net/npm/@xterm/xterm@${xterm.version}/css/xterm.css"
+                         dest="${web.cache}/xterm.css" maxtime="120" quiet="true"
+                         unless:set="web.has.xterm.css"/>
+                    <get src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@${xterm.addon.fit.version}/lib/addon-fit.js"
+                         dest="${web.cache}/addon-fit.js" maxtime="120" quiet="true"
+                         unless:set="web.has.addon.fit"/>
+                    <get src="https://cdn.jsdelivr.net/npm/@xterm/xterm@${xterm.version}/LICENSE"
+                         dest="${web.cache}/XTERM-LICENSE" maxtime="120" quiet="true"
+                         unless:set="web.has.xterm.license"/>
+                    <get src="https://raw.githubusercontent.com/jline/jline3/jline-parent-${jline.version}/LICENSE.txt"
+                         dest="${web.cache}/JLINE-LICENSE" maxtime="120" quiet="true"
+                         unless:set="web.has.jline.license"/>
+                  </target>
+                </configuration>
+              </execution>
+              <execution>
                 <id>bundle-web-xterm</id>
                 <phase>package</phase>
                 <goals><goal>run</goal></goals>
                 <configuration>
                   <target>
                     <property name="web.cache" location="${maven.settings.localRepository}/truffleshell/web"/>
-                    <fail message="xterm.js assets unavailable in ${web.cache}. Download xterm.js, xterm.css, addon-fit.js, XTERM-LICENSE, and JLINE-LICENSE first.">
+                    <fail message="xterm.js assets unavailable in ${web.cache}. Build online first or populate xterm.js, xterm.css, addon-fit.js, XTERM-LICENSE, and JLINE-LICENSE.">
                       <condition>
                         <not>
                           <and>
@@ -421,6 +454,10 @@
                     <checksum file="${web.cache}/XTERM-LICENSE" algorithm="SHA-256" property="actual.xterm.license"/>
                     <fail message="XTERM-LICENSE SHA-256 mismatch">
                       <condition><not><equals arg1="${actual.xterm.license}" arg2="${xterm.license.sha256}"/></not></condition>
+                    </fail>
+                    <checksum file="${web.cache}/JLINE-LICENSE" algorithm="SHA-256" property="actual.jline.license"/>
+                    <fail message="JLINE-LICENSE SHA-256 mismatch">
+                      <condition><not><equals arg1="${actual.jline.license}" arg2="${jline.license.sha256}"/></not></condition>
                     </fail>
                     <mkdir dir="${espressh.distribution}/share/web"/>
                     <copy todir="${espressh.distribution}/share/web" overwrite="true">

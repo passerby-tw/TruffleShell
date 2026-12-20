@@ -74,7 +74,7 @@ Explicit paths (`./`, `../`, `/`) also support controlled shebang dispatch for `
 
 ### Web console (optional)
 
-The optional `web-xterm` profile packages JLine for shell editing and xterm.js for the browser. The build expects five files in the Maven local repository under `truffleshell/web/` (normally `~/.m2/repository/truffleshell/web/`). Place `xterm.js`, `xterm.css` and `XTERM-LICENSE` from `@xterm/xterm` 5.5.0, `addon-fit.js` from `@xterm/addon-fit` 0.10.0, and `JLINE-LICENSE` from JLine 3.30.17 there. [dist/pom.xml](dist/pom.xml) lists the expected asset checksums.
+The optional `web-xterm` profile packages JLine for shell editing and xterm.js for the browser. Online builds download the five pinned files (`xterm.js`, `xterm.css`, and `XTERM-LICENSE` from `@xterm/xterm` 5.5.0, `addon-fit.js` from `@xterm/addon-fit` 0.10.0, and `JLINE-LICENSE` from JLine 3.30.17) into `~/.m2/repository/truffleshell/web/` and verify their SHA-256 checksums. Offline builds (`-o`) require those files to be pre-cached there. See [dist/pom.xml](dist/pom.xml) for the pinned URLs and checksums.
 
 ```sh
 mvn -Pall,web-xterm clean package
@@ -123,6 +123,15 @@ docker build -t truffleshell .
 docker run --rm -it --init \
   --mount "type=bind,source=$(pwd),target=/workspace" \
   truffleshell
+```
+
+To use `--web` in Docker on Linux (the server binds strictly to `127.0.0.1`), pass `MAVEN_PROFILES=all,web-xterm` and `--network=host`:
+
+```sh
+docker build --build-arg MAVEN_PROFILES=all,web-xterm -t truffleshell:web .
+docker run --rm -it --init --network=host \
+  --mount "type=bind,source=$(pwd),target=/workspace" \
+  truffleshell:web --web=8080
 ```
 
 ## Source layout
