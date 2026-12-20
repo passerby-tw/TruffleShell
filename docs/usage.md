@@ -26,6 +26,7 @@ The `java` command that launches TruffleShell starts the host JVM. You can run J
 | `-Pjava` | Espresso for Java applications and JDK tools |
 | `-Ppython` | GraalPy for Python scripts and the REPL |
 | `-Pwasm` | GraalWasm and the uutils WASI coreutils bundle |
+| `-Pweb-xterm` | JLine (`jline-terminal`, `jline-reader`), xterm.js, and Ace editor assets for `--web` |
 | `-Pparser-wasm` | Optional Rust-built `deno_task_shell.wasm` parser bridge |
 
 Selecting individual runtime profiles deactivates the default `all` profile. Include `js` to boot TBox. For example, to run the shell with WebAssembly utilities, build with both `js` and `wasm`.
@@ -208,6 +209,27 @@ Shut down TruffleShell and stop all running programs? [Y/n]
 
 Enter `Y` or press Enter to shut down, or `N` to keep the shell running.
 
+## Web console and Ace editor
+
+Build with `-Pall,web-xterm` (or `-Pjs,web-xterm` without Java, Python, or WebAssembly) and pass `--web` or `--web=<port>` in interactive mode:
+
+```sh
+mvn -Pall,web-xterm clean package
+java -jar dist/target/truffleshell/truffleshell.jar --web
+java -jar dist/target/truffleshell/truffleshell.jar --web=8080
+```
+
+Online builds download and SHA-256-verify the pinned assets under `~/.m2/repository/truffleshell/web/` (`@xterm/xterm` 5.5.0, `@xterm/addon-fit` 0.10.0, JLine 3.30.17 license, and `ace-builds` 1.45.2 `src-min-noconflict/` files with `ACE-LICENSE`). Offline builds (`-o`) require those files to be pre-cached there. See [dist/pom.xml](../dist/pom.xml) for the exact URLs and checksums.
+
+- **Security and lifecycle**: Binds strictly to `127.0.0.1` and prints a one-time URL (`#token=...`, 5-minute TTL) to stderr after PID 1 is ready. All endpoints enforce exact `Host`, `Origin` (required on `POST`/`PUT`/`DELETE`), bearer authentication, `no-store`, `nosniff`, `no-referrer`, and CSP (`script-src 'self'`). `--web` cannot be combined with `--boot`, `-c`, or a script file.
+- **Multi-VT terminals**: Open up to eight Web terminals (`Alt+1`–`Alt+8`). Output shares one multiplexed SSE stream with a 256 KiB / 4,096-event ring buffer per VT, a 10-second slow-reader watchdog, and a 30-second disconnect grace window. Losing the session after disconnect timeout requires restarting TruffleShell.
+- **Line editing**: Each Web VT uses a pure-Java JLine `LineDisciplineTerminal` (`xterm-256color`) and `LineReader` on the host JVM (no `jline-native`, no `stty`, no Espresso). At the `tsh>` prompt, arrow keys, history, Tab completion, and Ctrl-C are handled by JLine; when a foreground program owns the terminal, it receives input directly.
+- **Ace editor tabs**: Open files with `tsh> edit <file>` (only inside a Web VT; relative paths use that shell's `cwd`) or the toolbar **Edit** button (relative paths use the startup directory). `edit` sends a structured `open_editor` event over SSE and returns immediately without allocating a PID or VT slot (program `stdout` cannot spoof `open_editor`). Up to eight editor tabs can stay open alongside terminals, and Ace loads on demand with `useWorker: false`.
+- **File API (`GET`/`PUT /api/file`)**: Uses the OS user's permissions (the startup directory is only the default base for relative paths, not a chroot). Rejects trailing symlinks (including broken links), directories, files over 1 MiB (`413`), NUL bytes or invalid UTF-8 (`415`), and non-`application/json` `PUT` bodies (`415`). Preserves UTF-8 BOM, line endings (`LF`/`CRLF`/`NONE`; `MIXED` opens read-only), and POSIX permissions. Updates verify `expectedSha256` (`409` on conflict) and request atomic replacement; creates use `CREATE_NEW` (`201`).
+- **Closing tabs**: `exit` or Ctrl-D on an empty line exits a nested shell or closes the current Web VT. Closing an editor tab does not affect any VT (dirty tabs prompt for confirmation). `shutdown` stops the whole JVM; confirming shutdown in the host console also closes all Web terminals and releases the port.
+
+On non-Web consoles, `edit` reports `COMMAND_NOT_AVAILABLE: edit requires --web console`.
+
 ## Docker
 
 Build from the repository root. The default image uses `-Pall` (GraalJS, GraalWasm with coreutils, Espresso, and GraalPy). Set `MAVEN_PROFILES` to select a smaller subset such as `js`, `js,wasm`, or `js,java`. [Dockerfile](../Dockerfile)
@@ -216,6 +238,15 @@ Build from the repository root. The default image uses `-Pall` (GraalJS, GraalWa
 docker build -t truffleshell .
 docker build --build-arg MAVEN_PROFILES=js,wasm -t truffleshell:js-wasm .
 docker run --rm -it --init truffleshell
+```
+
+To use `--web` in Docker on Linux (the server binds strictly to `127.0.0.1`), pass `MAVEN_PROFILES=all,web-xterm` and `--network=host`:
+
+```sh
+docker build --build-arg MAVEN_PROFILES=all,web-xterm -t truffleshell:web .
+docker run --rm -it --init --network=host \
+  --mount "type=bind,source=$(pwd),target=/workspace" \
+  truffleshell:web --web=8080
 ```
 
 To access files in the current host directory, mount it at `/workspace`.

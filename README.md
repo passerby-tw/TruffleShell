@@ -12,6 +12,7 @@ See the [full usage reference](docs/usage.md) for Java JDK tools, Python virtual
 
 ## Articles
 
+- [TruffleShell in the Browser: A Terminal and a Text Editor](https://bgplayground.blogspot.com/2026/12/truffleshell-in-browser-terminal-and.html) — multi-VT xterm.js, JLine line editing, and Ace editor tabs with `edit`
 - [Writing Shell Scripts in JavaScript with TruffleShell](https://bgplayground.blogspot.com/2026/12/writing-shell-scripts-in-javascript.html) — `import { $ } from "tsh"`, tagged templates, `-c`, and managed shebang
 - [Using Deno’s Shell Parser in TruffleShell](https://bgplayground.blogspot.com/2026/12/using-denos-shell-parser-in-truffleshell.html) — `deno_task_shell.wasm`, AST parsing, and cross-JVP pipelines
 - [A Shell for Truffle, Running Polyglot Apps in One JVM](https://bgplayground.blogspot.com/2026/12/a-shell-for-truffle-running-polyglot.html) — moving from JBox to TBox and running four runtimes on demand
@@ -74,18 +75,19 @@ Explicit paths (`./`, `../`, `/`) also support controlled shebang dispatch for `
 
 ### Web console (optional)
 
-The optional `web-xterm` profile packages JLine for shell editing and xterm.js for the browser. Online builds download the five pinned files (`xterm.js`, `xterm.css`, and `XTERM-LICENSE` from `@xterm/xterm` 5.5.0, `addon-fit.js` from `@xterm/addon-fit` 0.10.0, and `JLINE-LICENSE` from JLine 3.30.17) into `~/.m2/repository/truffleshell/web/` and verify their SHA-256 checksums. Offline builds (`-o`) require those files to be pre-cached there. See [dist/pom.xml](dist/pom.xml) for the pinned URLs and checksums.
+The optional `web-xterm` profile packages JLine (`jline-terminal` and `jline-reader`, 3.30.17), `@xterm/xterm` 5.5.0 with `@xterm/addon-fit` 0.10.0, and `ace-builds` 1.45.2 (`src-min-noconflict/`, worker disabled). Online builds download the pinned assets and license files into `~/.m2/repository/truffleshell/web/` and verify their SHA-256 checksums. Offline builds (`-o`) require them to be pre-cached there. See [dist/pom.xml](dist/pom.xml) for the pinned URLs and checksums.
 
 ```sh
 mvn -Pall,web-xterm clean package
 java -jar dist/target/truffleshell/truffleshell.jar --web
 ```
 
-Open the one-time URL printed to stderr. The token expires after five minutes. The server listens on `127.0.0.1` and chooses a free port. Use `--web=8080` to select a port. Web mode requires an interactive session and cannot be combined with `--boot`, `-c`, or a script file.
+Open the one-time URL printed to stderr (valid for five minutes). The server listens strictly on `127.0.0.1` (use `--web=8080` to select a port). Web mode requires an interactive session and cannot be combined with `--boot`, `-c`, or a script file.
 
-- Open up to eight Web terminals and use `Alt+1` through `Alt+8` to switch between live tabs. A disconnected browser has a 30-second reconnect window.
-- At the `tsh>` prompt, use the arrow keys for editing and history, Tab for command completion, and Ctrl-C to cancel the current line. When a program owns the terminal, it receives input directly and Ctrl-C targets that program.
-- `exit` or Ctrl-D on an empty line returns from a nested shell or closes the current Web terminal. `shutdown` stops the whole JVM. Confirming shutdown in the host console also closes all Web terminals.
+- Open up to eight Web terminals (`Alt+1`–`Alt+8`). A disconnected browser has a 30-second reconnect window.
+- At the `tsh>` prompt, JLine handles arrow keys, history, Tab completion, and Ctrl-C. When a program owns the terminal, it receives input directly.
+- Open files as browser tabs with `tsh> edit <file>` (relative to that shell's `cwd`) or the toolbar **Edit** button (relative to the startup directory). Editor tabs use Ace with `Ctrl-S`/`Cmd-S` save, up to eight tabs, no PID, and no Espresso startup. Files use the OS user's permissions, up to 1 MiB UTF-8 text, with SHA-256 conflict detection (`409`).
+- `exit` or Ctrl-D on an empty line returns from a nested shell or closes the current Web terminal. `shutdown` stops the whole JVM. See the [full usage reference](docs/usage.md#web-console-and-ace-editor) for details.
 
 ## Maven profiles
 
@@ -96,7 +98,7 @@ Open the one-time URL printed to stderr. The token expires after five minutes. T
 | `-Pjava` | Espresso for Java apps and JDK tools (`javac`, `javap`, `jar`, `javadoc`) |
 | `-Ppython` | GraalPy (`--version`, `-c`, `.py`, REPL, pure-Python `VIRTUAL_ENV`, managed `subprocess`) |
 | `-Pwasm` | GraalWasm and `share/wasm/coreutils.wasm` |
-| `-Pweb-xterm` | JLine and local xterm.js assets for the [Web console](#web-console-optional). Combine with `all` or `js`. |
+| `-Pweb-xterm` | JLine, local xterm.js, and Ace editor assets for the [Web console](#web-console-optional). Combine with `all` or `js`. |
 | `-Pparser-wasm` | Optional Rust-built `deno_task_shell.wasm` parser bridge ([parser-wasm/](parser-wasm/)) |
 
 Selecting individual runtime profiles deactivates `all`; include `js` to boot TBox (for example `mvn -Pjs,wasm,parser-wasm clean package`). Check the active runtimes and parser with `runtime list`. Without `parser-wasm` (or GraalWasm), `tsh` uses `js-fallback`.
@@ -113,6 +115,7 @@ Selecting individual runtime profiles deactivates `all`; include `js` to boot TB
 | `ps`, `top`, `kill <PID>`, `jobs`, `wait` | Inspect and manage JVPs and background Java jobs |
 | `pwd`, `cd`, `export`, `unset`, `alias`, `unalias` | Shell state and aliases |
 | `runtime list`, `tsh`, `exit`, `shutdown` | Inspect runtimes, open nested shell, exit, or shut down |
+| `edit <file>` | Open a file in an Ace editor tab (Web console only) |
 
 ## Docker
 
