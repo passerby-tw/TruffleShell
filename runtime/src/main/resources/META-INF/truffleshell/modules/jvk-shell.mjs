@@ -12,7 +12,7 @@ export const terminalState = () => bridge.terminalState();
 export const tryCloseTerminal = () => bridge.tryCloseTerminal();
 export const requestShutdown = () => bridge.requestShutdown();
 
-export const readLine = () => bridge.readLine();
+export const readLine = (prompt = "") => bridge.readLine(String(prompt));
 export const writeOut = (text) => bridge.writeOut(String(text));
 export const writeErr = (text) => bridge.writeErr(String(text));
 

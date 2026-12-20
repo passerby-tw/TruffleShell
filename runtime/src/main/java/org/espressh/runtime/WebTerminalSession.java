@@ -4,15 +4,13 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Arrays;
 import java.util.Base64;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.espressh.core.ErrorCode;
 import org.espressh.core.KernelException;
 import org.espressh.core.VirtualTerminalService;
 
 /**
  * Per-tab host state for {@link WebConsole}: owns a bounded 256 KiB output ring buffer with
- * monotonic sequence numbers, a non-blocking bounded stdin writer queue, and close-intent tracking.
+ * monotonic sequence numbers, bounded VTS input, and close-intent tracking.
  * Network I/O never runs under the buffer lock or VTS monitor.
  */
 final class WebTerminalSession {
@@ -20,7 +18,7 @@ final class WebTerminalSession {
   static final int MAX_EVENTS = 4096;
   static final int MAX_CHUNK_BYTES = 8 * 1024;
   static final int MAX_INPUT_BYTES = 32 * 1024;
-  static final int MAX_PENDING_INPUTS = 32;
+  static final int INPUT_CAPACITY_BYTES = 2 * MAX_INPUT_BYTES;
 
   enum State {
     STARTING,
@@ -59,11 +57,8 @@ final class WebTerminalSession {
   private volatile long frontendId = -1L;
   private volatile long rootPid = -1L;
   private volatile VirtualTerminalService.CloseIntent pendingClose;
+  private volatile WebLineEditor lineEditor;
   private boolean lostScheduled;
-
-  private final LinkedBlockingQueue<byte[]> inputQueue = new LinkedBlockingQueue<>(MAX_PENDING_INPUTS);
-  private final AtomicBoolean inputStopped = new AtomicBoolean();
-  private final Thread inputThread;
 
   private final RingOutputStream outStream = new RingOutputStream(this, "out");
   private final RingOutputStream errStream = new RingOutputStream(this, "err");
@@ -77,9 +72,6 @@ final class WebTerminalSession {
     this.label = label;
     this.vts = vts;
     this.onOutputAvailable = onOutputAvailable;
-    this.inputThread = new Thread(this::drainInput, "jvk-web-in-" + vtId);
-    this.inputThread.setDaemon(true);
-    this.inputThread.start();
   }
 
   long vtId() { return vtId; }
@@ -94,6 +86,19 @@ final class WebTerminalSession {
     this.rootPid = rootPid;
     this.frontendId = terminal.frontendId();
     state = State.RUNNING;
+  }
+
+  synchronized WebLineEditor prepareLineEditor(int cols, int rows) throws IOException {
+    if (state != State.STARTING || lineEditor != null) throw new IllegalStateException();
+    lineEditor = new WebLineEditor(vtId, cols, rows, outStream);
+    return lineEditor;
+  }
+
+  void resizeLineEditor(int cols, int rows) {
+    WebLineEditor editor = this.lineEditor;
+    if (editor != null) {
+      editor.resize(cols, rows);
+    }
   }
 
   // Serialize DELETE with the shell cleanup callback. A shell may finish while the
@@ -128,9 +133,11 @@ final class WebTerminalSession {
   }
 
   private void stopInput() {
-    inputStopped.set(true);
-    inputQueue.clear();
-    inputThread.interrupt();
+    WebLineEditor editor = this.lineEditor;
+    this.lineEditor = null;
+    if (editor != null) {
+      editor.close();
+    }
   }
 
   synchronized boolean finish(boolean fromShell, Throwable failure) {
@@ -151,34 +158,18 @@ final class WebTerminalSession {
     return true;
   }
 
-  /** Enqueue user input bytes without blocking HTTP request handlers or holding VTS locks. */
+  /** Accept a whole request or report backpressure without waiting for the foreground reader. */
   synchronized boolean enqueueInput(byte[] bytes) {
-    if (state != State.RUNNING || inputStopped.get()) {
+    if (state != State.RUNNING || lostScheduled) {
       throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Terminal is closed");
     }
     if (bytes.length > MAX_INPUT_BYTES) {
       throw new KernelException(ErrorCode.CONFIG_ERROR, "Input exceeds 32 KiB limit");
     }
-    if (bytes.length == 0) return true;
-    return inputQueue.offer(bytes.clone());
-  }
-
-  private void drainInput() {
-    while (!inputStopped.get()) {
-      try {
-        byte[] chunk = inputQueue.take();
-        long fid = frontendId;
-        if (fid < 0 || state != State.RUNNING || inputStopped.get()) continue;
-        try {
-          vts.input(fid, chunk);
-        } catch (IOException | KernelException gone) {
-          // Terminal closed or closing; exit input loop cleanly.
-          return;
-        }
-      } catch (InterruptedException stop) {
-        Thread.currentThread().interrupt();
-        return;
-      }
+    try {
+      return vts.offerInput(frontendId, bytes);
+    } catch (IOException closed) {
+      throw new KernelException(ErrorCode.RESOURCE_CLOSED, "Terminal is closed", closed);
     }
   }
 

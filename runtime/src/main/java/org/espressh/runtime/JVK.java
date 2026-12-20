@@ -187,7 +187,7 @@ public final class JVK implements AutoCloseable {
     return startTerminal(parent, request, pid -> terminals.attach(pid, size, capacity));
   }
 
-  private TerminalExecution startTerminal(
+  TerminalExecution startTerminal(
       long parent, LaunchRequest request,
       java.util.function.LongFunction<VirtualTerminalService.Terminal> attach) {
     synchronized (processes) {
@@ -580,20 +580,18 @@ public final class JVK implements AutoCloseable {
         return () -> controls.execute(commandInterrupt);
       }
       return () -> controls.execute(() -> stop(pid));
-    } else {
-      return () -> controls.execute(
-          () -> {
-            Long terminal = terminalOwners.get(pid);
-            if (terminal == null) {
-              return;
-            }
-            try {
-              terminals.resetInput(terminal, pid);
-            } catch (java.io.IOException | KernelException gone) {
-              /* terminal closed during dispatch */
-            }
-          });
     }
+    // This action only wakes the shell input endpoint, after releasing the VTS lock.
+    // Finish it before acknowledging Ctrl-C so it cannot discard a later input POST.
+    return () -> {
+      Long terminal = terminalOwners.get(pid);
+      if (terminal == null) return;
+      try {
+        terminals.resetInput(terminal, pid);
+      } catch (java.io.IOException | KernelException gone) {
+        /* terminal closed during dispatch */
+      }
+    };
   }
 
   private void stop(long pid) {

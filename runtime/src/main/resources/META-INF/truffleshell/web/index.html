@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TruffleShell Web Console</title>
+  <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -30,15 +31,11 @@
       <button id="btn-close-vt" class="bar-btn" type="button" title="Close active VT">Close</button>
     </header>
 
-    <div id="screen" class="screen" role="log" aria-live="polite"></div>
-
-    <form id="input-form" class="input-bar" autocomplete="off">
-      <span class="prompt-glyph">&gt;</span>
-      <input id="input-line" type="text" placeholder="Type command and press Enter (Alt+1..9 switches tty)" spellcheck="false" autocomplete="off">
-      <button class="bar-btn" type="submit">Send</button>
-    </form>
+    <div id="screen" class="screen"></div>
   </section>
 
+  <script src="/vendor/xterm.js"></script>
+  <script src="/vendor/addon-fit.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

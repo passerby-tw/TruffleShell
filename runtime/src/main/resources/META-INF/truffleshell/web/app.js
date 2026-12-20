@@ -2,169 +2,183 @@
   "use strict";
 
   const SESSION_KEY = "truffleshell.web.bearer";
-  const MAX_TEXT_UNITS = 256 * 1024; // UTF-16 code units per VT
-  const MAX_RUN_UNITS = 4096;
-  const MAX_RUNS = 4000;
   const MAX_CLOSED_TABS = 8;
+  const INPUT_FLUSH_MS = 12;
+  const MAX_POST_BYTES = 32 * 1024;
+  const MAX_PENDING_UNITS = 256 * 1024;
+  const inputEncoder = new TextEncoder();
+  const RESIZE_DEBOUNCE_MS = 100;
+
   const loginView = document.getElementById("login-view");
   const loginStatus = document.getElementById("login-status");
   const consoleView = document.getElementById("console-view");
-  const vtTabsEl = document.getElementById("vt-tabs");
+  const vtTabs = document.getElementById("vt-tabs");
   const screenEl = document.getElementById("screen");
-  const connStatusEl = document.getElementById("conn-status");
-  const inputForm = document.getElementById("input-form");
-  const inputLine = document.getElementById("input-line");
+  const connStatus = document.getElementById("conn-status");
   const btnNewVt = document.getElementById("btn-new-vt");
   const btnCtrlC = document.getElementById("btn-ctrl-c");
   const btnCloseVt = document.getElementById("btn-close-vt");
 
   let bearer = null;
   let activeVtId = null;
-  let composing = false;
   let sseAbort = null;
   let reconnectTimer = null;
+  let resizeTimer = null;
+  let sessionLost = false;
   const vts = new Map();
   let dismissedThrough = 0;
-  let renderScheduled = false;
-  let resizeTimer;
 
-  function setLoginError(msg) {
+  function setConn(text, cls) {
+    connStatus.textContent = text;
+    connStatus.className = "conn-badge" + (cls ? " " + cls : "");
+  }
+
+  function showLoginError(msg) {
+    loginView.classList.remove("hidden");
+    consoleView.classList.add("hidden");
     loginStatus.textContent = msg;
     loginStatus.classList.add("error");
   }
 
-  function setConnBadge(text, cls) {
-    connStatusEl.textContent = text;
-    connStatusEl.className = "conn-badge" + (cls ? " " + cls : "");
+  function authHeaders(extra) {
+    const h = Object.assign({}, extra || {});
+    if (bearer) h["Authorization"] = "Bearer " + bearer;
+    return h;
   }
 
-  function decodeBase64Bytes(b64) {
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return bytes;
-  }
-
-  function getOrCreateVt(info) {
-    let vt = vts.get(info.vtId);
-    if (!vt) {
-      vt = {
-        vtId: info.vtId,
-        label: info.label || `tty${info.vtId}`,
-        state: info.state || "RUNNING",
-        lastSeq: 0,
-        decOut: new TextDecoder("utf-8", { fatal: false }),
-        decErr: new TextDecoder("utf-8", { fatal: false }),
-        ansiEsc: "",
-        ansiFg: "",
-        ansiBold: false,
-        runs: [], // [{ text, cls }]
-        textUnits: 0,
-        draft: "",
-      };
-      vts.set(info.vtId, vt);
-    } else {
-      if (info.label) vt.label = info.label;
-      // A terminal event can arrive before the POST response.
-      if (info.state && !isFinished(vt)) vt.state = info.state;
+  async function apiFetch(path, options) {
+    const opts = Object.assign({}, options || {});
+    opts.headers = authHeaders(opts.headers);
+    const resp = await fetch(path, opts);
+    if (resp.status === 403 && bearer && path !== "/api/session") {
+      sessionLost = true;
+      sessionStorage.removeItem(SESSION_KEY);
+      if (sseAbort) sseAbort.abort();
+      setConn("expired", "error");
+      showLoginError("Session expired or revoked. Restart TruffleShell to start a new Web Console session.");
     }
+    return resp;
+  }
+
+  function decodeBase64(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function ensureVt(vtId, label, state) {
+    let vt = vts.get(vtId);
+    if (vt) {
+      if (label) vt.label = label;
+      // The terminal event can arrive before the POST response.
+      if (state && !isFinished(vt)) vt.state = state;
+      return vt;
+    }
+
+    const pane = document.createElement("div");
+    pane.className = "vt-pane hidden";
+    pane.dataset.vtId = String(vtId);
+    screenEl.appendChild(pane);
+
+    const term = new window.Terminal({
+      cursorBlink: true,
+      convertEol: true,
+      scrollback: 5000,
+      fontFamily: 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace',
+      fontSize: 14,
+      theme: {
+        background: "#0b0e12",
+        foreground: "#e6edf3",
+        cursor: "#58a6ff",
+        selectionBackground: "rgba(88, 166, 255, 0.3)"
+      }
+    });
+    const fit = new window.FitAddon.FitAddon();
+    term.loadAddon(fit);
+    term.open(pane);
+
+    vt = {
+      vtId,
+      label: label || ("tty" + vtId),
+      state: state || "RUNNING",
+      lastSeq: 0,
+      term,
+      fit,
+      pane,
+      inputBuf: "",
+      interruptPending: false,
+      sending: false,
+      flushTimer: null,
+      outDec: new TextDecoder("utf-8"),
+      errDec: new TextDecoder("utf-8")
+    };
+
+    term.onData((data) => {
+      if (vt.state !== "RUNNING" || sessionLost) return;
+      queueInput(vt, data);
+    });
+
+    vts.set(vtId, vt);
+    renderTabs();
     return vt;
   }
 
-  function resetVtDecoderState(vt) {
-    vt.decOut = new TextDecoder("utf-8", { fatal: false });
-    vt.decErr = new TextDecoder("utf-8", { fatal: false });
-    vt.ansiEsc = "";
-    vt.ansiFg = "";
-    vt.ansiBold = false;
-  }
-
-  function clearVtScreen(vt) {
-    vt.runs = [];
-    vt.textUnits = 0;
-  }
-
-  function currentRunClass(vt, isErr) {
-    const classes = [];
-    if (isErr) classes.push("ansi-err");
-    if (vt.ansiBold) classes.push("ansi-bold");
-    if (vt.ansiFg) classes.push(vt.ansiFg);
-    return classes.join(" ");
-  }
-
-  function appendCharToVt(vt, ch, cls) {
-    const last = vt.runs[vt.runs.length - 1];
-    if (ch === "\b") {
-      if (!last) return;
-      const end = last.text.charCodeAt(last.text.length - 1);
-      const units = end >= 0xdc00 && end <= 0xdfff ? 2 : 1;
-      last.text = last.text.slice(0, -units);
-      vt.textUnits -= units;
-      if (!last.text) vt.runs.pop();
-      return;
+  function queueInput(vt, data) {
+    // Ctrl-C supersedes unsent keystrokes. Keep subsequent input behind the interrupt.
+    const interrupt = data.lastIndexOf("\x03");
+    if (interrupt >= 0) {
+      vt.inputBuf = "";
+      vt.interruptPending = true;
+      data = data.slice(interrupt + 1);
     }
-    if (ch === "\r") return;
-    if (last && last.cls === cls && last.text.length + ch.length <= MAX_RUN_UNITS) {
-      last.text += ch;
+    if (vt.inputBuf.length + data.length > MAX_PENDING_UNITS) {
+      vt.term.write("\r\n[input queue full: new input rejected]\r\n");
     } else {
-      vt.runs.push({ text: ch, cls });
+      vt.inputBuf += data;
     }
-    vt.textUnits += ch.length;
-    // Drop complete chunks, including for a long stream without color changes.
-    if (vt.runs.length > MAX_RUNS || vt.textUnits > MAX_TEXT_UNITS) {
-      let count = 0;
-      do {
-        vt.textUnits -= vt.runs[count++].text.length;
-      } while (vt.runs.length - count > MAX_RUNS * 0.9 || vt.textUnits > MAX_TEXT_UNITS * 0.9);
-      vt.runs.splice(0, count);
+    if (vt.sending) return;
+    if (vt.interruptPending || /[\r\n]/.test(data) || vt.inputBuf.length >= MAX_POST_BYTES) {
+      void flushInput(vt);
+    } else if (vt.flushTimer === null) {
+      vt.flushTimer = setTimeout(() => flushInput(vt), INPUT_FLUSH_MS);
     }
   }
 
-  function applySgr(vt, params) {
-    const codes = params === "" ? [0] : params.split(";").map((x) => parseInt(x, 10) || 0);
-    for (const code of codes) {
-      if (code === 0) {
-        vt.ansiFg = "";
-        vt.ansiBold = false;
-      } else if (code === 1) {
-        vt.ansiBold = true;
-      } else if (code === 22) {
-        vt.ansiBold = false;
-      } else if (code >= 30 && code <= 37) {
-        vt.ansiFg = `ansi-fg-${code}`;
-      } else if (code === 39) {
-        vt.ansiFg = "";
-      }
-    }
-  }
-
-  function feedText(vt, text, isErr) {
-    for (const ch of text) {
-      if (vt.ansiEsc.length > 0) {
-        vt.ansiEsc += ch;
-        if (vt.ansiEsc.length === 2 && ch !== "[") {
-          vt.ansiEsc = "";
-          continue;
+  async function flushInput(vt) {
+    clearTimeout(vt.flushTimer);
+    vt.flushTimer = null;
+    if (vt.sending) return;
+    vt.sending = true;
+    try {
+      // One in-flight request per VT preserves order even when a paste spans POSTs.
+      while ((vt.interruptPending || vt.inputBuf) && vt.state === "RUNNING" && !sessionLost) {
+        const action = vt.interruptPending ? "interrupt" : "input";
+        vt.interruptPending = false;
+        let body;
+        if (action === "input") {
+          const buf = new Uint8Array(Math.min(MAX_POST_BYTES, vt.inputBuf.length * 3));
+          const { read, written } = inputEncoder.encodeInto(vt.inputBuf, buf);
+          body = buf.subarray(0, written);
+          vt.inputBuf = vt.inputBuf.slice(read);
         }
-        if (vt.ansiEsc.length >= 3 && ((ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z"))) {
-          const params = vt.ansiEsc.slice(2, -1);
-          if (ch === "J" && (params === "2" || params === "3")) {
-            clearVtScreen(vt);
-          } else if (ch === "m") {
-            applySgr(vt, params);
-          }
-          // Cursor home (H) and unsupported CSI sequences are safely ignored.
-          vt.ansiEsc = "";
-        } else if (vt.ansiEsc.length > 32) {
-          vt.ansiEsc = "";
+        let error;
+        try {
+          const response = await apiFetch("/api/vt/" + vt.vtId + "/" + action, {
+            method: "POST", body, signal: AbortSignal.timeout(5000)
+          });
+          if (!response.ok) error = "rejected: HTTP " + response.status;
+        } catch (_) {
+          error = "delivery unknown";
         }
-        continue;
+        if (error && vt.state === "RUNNING") {
+          // Never retry an ambiguous POST or run the remainder of a partial command.
+          vt.inputBuf = "";
+          vt.term.write("\r\n[" + action + " " + error + ". Pending input discarded.]\r\n");
+        }
       }
-      if (ch === "\x1b") {
-        vt.ansiEsc = "\x1b";
-        continue;
-      }
-      appendCharToVt(vt, ch, currentRunClass(vt, isErr));
+    } finally {
+      vt.sending = false;
     }
   }
 
@@ -173,259 +187,168 @@
   }
 
   function liveTabs() {
-    return Array.from(vts.values())
-      .filter(vt => vt.state === "RUNNING")
-      .sort((a, b) => a.vtId - b.vtId);
+    return Array.from(vts.values()).filter(vt => vt.state === "RUNNING");
   }
 
-  function forgetClosed(vt) {
-    // Web VT IDs are monotonic. Do not recreate dismissed tabs on SSE replay.
-    dismissedThrough = Math.max(dismissedThrough, vt.vtId);
-    vts.delete(vt.vtId);
+  function pruneClosedTabs() {
+    const closed = Array.from(vts.values()).filter((v) => v.state === "CLOSED");
+    while (closed.length > MAX_CLOSED_TABS) {
+      const oldest = closed.shift();
+      dismissVt(oldest.vtId);
+    }
+  }
+
+  function dismissVt(vtId) {
+    const vt = vts.get(vtId);
+    if (!vt) return;
+    dismissedThrough = Math.max(dismissedThrough, vtId);
+    if (vt.flushTimer !== null) clearTimeout(vt.flushTimer);
+    try { vt.term.dispose(); } catch (_) {}
+    vt.pane.remove();
+    vts.delete(vtId);
+    if (activeVtId === vtId) {
+      activeVtId = liveTabs()[0]?.vtId ?? vts.keys().next().value ?? null;
+    }
+    renderTabs();
+    if (activeVtId !== null) selectVt(activeVtId);
   }
 
   function renderTabs() {
-    const closed = Array.from(vts.values()).filter(vt => vt.state === "CLOSED");
-    while (closed.length > MAX_CLOSED_TABS) {
-      const index = closed.findIndex(vt => vt.vtId !== activeVtId);
-      forgetClosed(closed.splice(index, 1)[0]);
-    }
-    const active = vts.get(activeVtId);
-    inputLine.disabled = active?.state !== "RUNNING";
-    inputForm.querySelector("button").disabled = inputLine.disabled;
-    btnCtrlC.disabled = inputLine.disabled;
-    btnCloseVt.disabled = inputLine.disabled && active?.state !== "CLOSED";
-    btnCloseVt.textContent = active?.state === "CLOSED" ? "Dismiss" : "Close";
-    vtTabsEl.textContent = "";
-    const sorted = Array.from(vts.values()).sort((a, b) => a.vtId - b.vtId);
-    for (const vt of sorted) {
+    vtTabs.innerHTML = "";
+    for (const vt of vts.values()) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.role = "tab";
-      btn.setAttribute("aria-selected", String(vt.vtId === activeVtId));
       btn.className = "vt-tab"
         + (vt.vtId === activeVtId ? " active" : "")
-        + (vt.state === "CLOSED" ? " closed" : "");
-      btn.textContent = vt.state === "CLEANUP_FAILED" ? vt.label + " (cleanup failed)" : vt.label;
+        + (vt.state === "CLOSED" ? " closed" : "")
+        + (vt.state === "CLEANUP_FAILED" ? " failed" : "");
+      let suffix = "";
+      if (vt.state === "CLOSED") suffix = " (closed)";
+      else if (vt.state === "CLOSING") suffix = " (closing)";
+      else if (vt.state === "CLEANUP_FAILED") suffix = " (cleanup failed)";
+      btn.textContent = vt.label + suffix;
       btn.addEventListener("click", () => selectVt(vt.vtId));
-      vtTabsEl.appendChild(btn);
+      vtTabs.appendChild(btn);
     }
-  }
-
-  function renderActiveScreen() {
-    const vt = vts.get(activeVtId);
-    screenEl.textContent = "";
-    if (!vt) return;
-    const frag = document.createDocumentFragment();
-    for (const run of vt.runs) {
-      const span = document.createElement("span");
-      if (run.cls) span.className = run.cls;
-      span.textContent = run.text;
-      frag.appendChild(span);
+    const active = activeVtId !== null ? vts.get(activeVtId) : null;
+    btnCtrlC.disabled = active?.state !== "RUNNING";
+    btnCloseVt.disabled = btnCtrlC.disabled && active?.state !== "CLOSED";
+    if (active && active.state === "CLOSED") {
+      btnCloseVt.textContent = "Dismiss";
+    } else {
+      btnCloseVt.textContent = "Close";
     }
-    screenEl.appendChild(frag);
-    screenEl.scrollTop = screenEl.scrollHeight;
   }
 
   function selectVt(vtId) {
-    const previous = vts.get(activeVtId);
-    if (previous) previous.draft = inputLine.value;
     activeVtId = vtId;
-    inputLine.value = vts.get(vtId)?.draft || "";
+    for (const vt of vts.values()) {
+      if (vt.vtId === vtId) {
+        vt.pane.classList.remove("hidden");
+        try {
+          vt.fit.fit();
+          vt.term.focus();
+        } catch (_) {}
+      } else {
+        vt.pane.classList.add("hidden");
+      }
+    }
     renderTabs();
-    renderActiveScreen();
-    inputLine.focus();
-  }
-
-  async function apiFetch(path, options = {}) {
-    const headers = Object.assign({}, options.headers || {});
-    if (bearer) headers.Authorization = `Bearer ${bearer}`;
-    return fetch(path, Object.assign({}, options, { headers }));
-  }
-
-  function screenSize() {
-    const style = getComputedStyle(screenEl);
-    const canvas = document.createElement("canvas").getContext("2d");
-    canvas.font = style.fontSize + " " + style.fontFamily;
-    const width = screenEl.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-    const height = screenEl.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
-    return {
-      columns: Math.max(1, Math.min(500, Math.floor(width / canvas.measureText("0").width))),
-      rows: Math.max(1, Math.min(200, Math.floor(height / parseFloat(style.lineHeight)))),
-    };
+    scheduleResize();
   }
 
   function scheduleResize() {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => {
-      if (!screenEl.clientWidth || !screenEl.clientHeight) return;
-      const body = JSON.stringify(screenSize());
-      for (const vt of liveTabs()) resizeVt(vt, body);
-    }, 100);
-  }
-
-  async function resizeVt(vt, body) {
-    vt.requestedSize = body;
-    if (vt.resizing || vt.size === body) return;
-    vt.resizing = true;
-    try {
-      const res = await apiFetch(`/api/vt/${vt.vtId}/resize`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body,
-      });
-      if (res.ok) vt.size = body;
-    } catch {
-      // Retry on the next resize or reconnect.
-    } finally {
-      vt.resizing = false;
-      if (vt.requestedSize !== body && vt.state === "RUNNING") resizeVt(vt, vt.requestedSize);
-    }
-  }
-
-  async function createVt() {
-    const body = JSON.stringify(screenSize());
-    const res = await apiFetch("/api/vt", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body,
-    });
-    if (!res.ok) {
-      const txt = await res.text();
-      alert(`Failed to create VT (${res.status}): ${txt}`);
-      return null;
-    }
-    const info = await res.json();
-    const vt = getOrCreateVt(info);
-    vt.size = body;
-    selectVt(vt.vtId);
-    scheduleResize();
-    return vt;
-  }
-
-  async function sendInput(vtId, text) {
-    if (!vtId) return;
-    const bytes = new TextEncoder().encode(text);
-    const res = await apiFetch(`/api/vt/${vtId}/input`, {
-      method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
-      body: bytes,
-    });
-    if (!res.ok && activeVtId === vtId) {
-      const vt = vts.get(vtId);
-      if (vt) {
-        feedText(vt, `\n[input rejected: HTTP ${res.status}]\n`, true);
-        renderActiveScreen();
-      }
-    }
-  }
-
-  async function sendInterrupt(vtId) {
-    if (!vtId) return;
-    await apiFetch(`/api/vt/${vtId}/interrupt`, { method: "POST" });
-  }
-
-  async function closeVt(vtId) {
-    const vt = vts.get(vtId);
-    if (!vt) return;
-    if (vt.state === "CLOSED") {
-      forgetClosed(vt);
-      selectVt(liveTabs()[0]?.vtId ?? vts.keys().next().value ?? null);
-      return;
-    }
-    if (vt.state !== "RUNNING") return;
-    const res = await apiFetch(`/api/vt/${vtId}`, { method: "DELETE" });
-    if (!res.ok) {
-      if (!isFinished(vt)) {
-        feedText(vt, `\n[close request failed: HTTP ${res.status}]\n`, true);
-        renderActiveScreen();
-      }
-      return;
-    }
-    const data = await res.json();
-    if (data.status === "CLOSING" && !isFinished(vt)) {
-      vt.state = "CLOSING";
-      renderTabs();
-    } else if (data.status === "CONFIRM_LAST") {
-      const shutdown = window.confirm(
-        "This is the last terminal frontend. Shut down TruffleShell and stop all running programs?"
-      );
-      await apiFetch(`/api/vt/${vtId}/decision`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          token: data.token,
-          decision: shutdown ? "SHUTDOWN" : "CONTINUE",
-        }),
-      });
-    }
+    resizeTimer = setTimeout(async () => {
+      resizeTimer = null;
+      // Hidden panes cannot be measured. Fit and publish their size on selection.
+      const vt = vts.get(activeVtId);
+      if (!vt || sessionLost) return;
+      try {
+        vt.fit.fit();
+        if (vt.state !== "RUNNING") return;
+        await apiFetch("/api/vt/" + vt.vtId + "/resize", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ columns: vt.term.cols, rows: vt.term.rows })
+        });
+      } catch (_) {}
+    }, RESIZE_DEBOUNCE_MS);
   }
 
   function handleSseEvent(ev) {
     if (ev.vtId <= dismissedThrough && !vts.has(ev.vtId)) return;
-    const vt = getOrCreateVt({ vtId: ev.vtId });
+    const vt = ensureVt(ev.vtId, null, null);
     if (ev.seq <= vt.lastSeq) return;
-    if (ev.type === "gap") {
-      resetVtDecoderState(vt);
-      feedText(vt, `\n[output gap: resumed at seq ${ev.data}]\n`, true);
-      vt.lastSeq = Number(ev.data) - 1;
-    } else if (ev.type === "out" || ev.type === "err") {
-      const bytes = decodeBase64Bytes(ev.data);
-      const text = (ev.type === "err" ? vt.decErr : vt.decOut).decode(bytes, { stream: true });
-      feedText(vt, text, ev.type === "err");
-      vt.lastSeq = ev.seq;
-    } else if (ev.type === "closed" || ev.type === "cleanup_failed") {
-      const failed = ev.type === "cleanup_failed";
-      vt.state = failed ? "CLEANUP_FAILED" : "CLOSED";
-      vt.lastSeq = ev.seq;
-      resetVtDecoderState(vt);
-      feedText(vt, failed ? "\n[terminal cleanup failed]\n" : "\n[terminal closed]\n", true);
-      renderTabs();
+    vt.lastSeq = ev.seq;
+    if (ev.type === "closed" || ev.type === "cleanup_failed") {
+      clearTimeout(vt.flushTimer);
+      vt.inputBuf = "";
+      vt.interruptPending = false;
     }
-    if (vt.vtId === activeVtId && !renderScheduled) {
-      renderScheduled = true;
-      requestAnimationFrame(() => {
-        renderScheduled = false;
-        renderActiveScreen();
-      });
+
+    if (ev.type === "out") {
+      const text = vt.outDec.decode(decodeBase64(ev.data), { stream: true });
+      if (text) vt.term.write(text);
+    } else if (ev.type === "err") {
+      const text = vt.errDec.decode(decodeBase64(ev.data), { stream: true });
+      if (text) vt.term.write(text);
+    } else if (ev.type === "gap") {
+      vt.outDec.decode();
+      vt.errDec.decode();
+      vt.term.write("\r\n\x1b[33m[output truncated: missed earlier events]\x1b[0m\r\n");
+    } else if (ev.type === "closed") {
+      const tailOut = vt.outDec.decode();
+      const tailErr = vt.errDec.decode();
+      if (tailOut) vt.term.write(tailOut);
+      if (tailErr) vt.term.write(tailErr);
+      vt.state = "CLOSED";
+      vt.term.write("\r\n\x1b[90m[terminal closed]\x1b[0m\r\n");
+      pruneClosedTabs();
+      renderTabs();
+    } else if (ev.type === "cleanup_failed") {
+      vt.state = "CLEANUP_FAILED";
+      vt.term.write("\r\n\x1b[31m[cleanup failed: inspect host diagnostics]\x1b[0m\r\n");
+      renderTabs();
     }
   }
 
   async function connectSse() {
+    if (sessionLost) return;
     if (sseAbort) sseAbort.abort();
-    const controller = new AbortController();
-    sseAbort = controller;
-    const cursorPairs = [];
+    const ctrl = new AbortController();
+    sseAbort = ctrl;
+
+    const cursors = [];
     for (const vt of vts.values()) {
-      cursorPairs.push(`${vt.vtId}:${vt.lastSeq}`);
+      if (vt.lastSeq > 0) cursors.push(vt.vtId + ":" + vt.lastSeq);
     }
-    const query = cursorPairs.length > 0 ? `?cursors=${cursorPairs.join(",")}` : "";
-    setConnBadge("connecting", "");
+    const query = cursors.length ? "?cursors=" + encodeURIComponent(cursors.join(",")) : "";
+    setConn("connecting", "");
+
     try {
-      const res = await apiFetch(`/api/events${query}`, {
-        method: "GET",
-        headers: { Accept: "text/event-stream" },
-        signal: controller.signal,
+      const resp = await apiFetch("/api/events" + query, {
+        headers: { "Accept": "text/event-stream" },
+        signal: ctrl.signal
       });
-      if (!res.ok) {
-        if (res.status >= 500) throw new Error("SSE temporarily unavailable");
-        setConnBadge(`error ${res.status}`, "err");
+      if (!resp.ok || !resp.body) {
+        if (!sessionLost) scheduleReconnect();
         return;
       }
-      setConnBadge("connected", "ok");
-      scheduleResize();
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder("utf-8");
+      setConn("connected", "connected");
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder("utf-8");
       let buf = "";
-      while (true) {
+      while (!ctrl.signal.aborted && !sessionLost) {
         const { value, done } = await reader.read();
-        if (done || sseAbort !== controller) break;
-        buf += decoder.decode(value, { stream: true });
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
         let idx;
         while ((idx = buf.indexOf("\n\n")) !== -1) {
-          const block = buf.slice(0, idx);
+          const frame = buf.slice(0, idx);
           buf = buf.slice(idx + 2);
-          for (const line of block.split("\n")) {
+          for (const line of frame.split("\n")) {
             if (line.startsWith("data: ")) {
               try {
                 handleSseEvent(JSON.parse(line.slice(6)));
@@ -434,116 +357,133 @@
           }
         }
       }
-      if (sseAbort === controller) {
-        setConnBadge("disconnected", "err");
-        reconnectTimer = setTimeout(connectSse, 1000);
-      }
-    } catch (err) {
-      if (err && err.name === "AbortError") return;
-      if (sseAbort === controller) {
-        setConnBadge("reconnecting", "");
-        reconnectTimer = setTimeout(connectSse, 1000);
-      }
+    } catch (_) {
+      if (ctrl.signal.aborted) return;
+    }
+    if (!sessionLost) scheduleReconnect();
+  }
+
+  function scheduleReconnect() {
+    if (reconnectTimer !== null || sessionLost) return;
+    setConn("reconnecting", "reconnecting");
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connectSse();
+    }, 1000);
+  }
+
+  async function createVt() {
+    const tempCols = 80;
+    const tempRows = 24;
+    const resp = await apiFetch("/api/vt", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ columns: tempCols, rows: tempRows })
+    });
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      setConn(err.message || ("HTTP " + resp.status), "error");
+      return;
+    }
+    const created = await resp.json();
+    const vt = ensureVt(created.vtId, created.label, created.state);
+    selectVt(vt.vtId);
+  }
+
+  async function closeActiveVt() {
+    if (activeVtId === null) return;
+    const vt = vts.get(activeVtId);
+    if (!vt) return;
+    if (vt.state === "CLOSED") {
+      dismissVt(vt.vtId);
+      return;
+    }
+    const resp = await apiFetch("/api/vt/" + vt.vtId, { method: "DELETE" });
+    if (!resp.ok) return;
+    const data = await resp.json().catch(() => ({}));
+    if (data.status === "CLOSING" && !isFinished(vt)) {
+      vt.state = "CLOSING";
+      renderTabs();
+    } else if (data.status === "CONFIRM_LAST") {
+      const shutdown = window.confirm(
+        "This is the last usable terminal frontend. Shut down TruffleShell and stop all running programs?"
+      );
+      await apiFetch("/api/vt/" + vt.vtId + "/decision", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          token: data.token,
+          decision: shutdown ? "SHUTDOWN" : "CONTINUE"
+        })
+      });
     }
   }
 
-  async function enterConsole() {
+  btnNewVt.addEventListener("click", () => createVt());
+  btnCtrlC.addEventListener("click", () => {
+    const vt = vts.get(activeVtId);
+    if (vt?.state !== "RUNNING" || sessionLost) return;
+    queueInput(vt, "\x03");
+    vt.term.focus();
+  });
+  btnCloseVt.addEventListener("click", () => closeActiveVt());
+
+  window.addEventListener("keydown", (ev) => {
+    if (!ev.altKey || ev.ctrlKey || ev.metaKey || !/^[1-9]$/.test(ev.key)) return;
+    const target = liveTabs()[Number(ev.key) - 1];
+    if (!target) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    selectVt(target.vtId);
+  }, true);
+
+  window.addEventListener("resize", scheduleResize);
+
+  async function bootstrap() {
+    const hash = window.location.hash || "";
+    const match = hash.match(/token=([0-9a-fA-F]+)/);
+    if (match) {
+      history.replaceState(null, "", window.location.pathname + window.location.search);
+      loginStatus.textContent = "Exchanging one-time login token...";
+      const resp = await fetch("/api/session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: match[1] })
+      });
+      if (!resp.ok) {
+        showLoginError("Login token rejected or expired. Restart TruffleShell to get a new URL.");
+        return;
+      }
+      const data = await resp.json();
+      bearer = data.bearer;
+      sessionStorage.setItem(SESSION_KEY, bearer);
+    } else {
+      bearer = sessionStorage.getItem(SESSION_KEY);
+      if (!bearer) {
+        showLoginError("Open the one-time URL printed by TruffleShell (--web).");
+        return;
+      }
+    }
+
     loginView.classList.add("hidden");
     consoleView.classList.remove("hidden");
-    const listRes = await apiFetch("/api/vt");
-    if (!listRes.ok) {
-      sessionStorage.removeItem(SESSION_KEY);
-      bearer = null;
-      consoleView.classList.add("hidden");
-      loginView.classList.remove("hidden");
-      setLoginError("Session expired or revoked. Restart TruffleShell to get a new login URL.");
-      return;
+
+    const listResp = await apiFetch("/api/vt");
+    if (!listResp.ok) return;
+    const listData = await listResp.json();
+    for (const item of listData) {
+      ensureVt(item.vtId, item.label, item.state);
     }
-    const existing = await listRes.json();
-    for (const info of existing) getOrCreateVt(info);
-    if (existing.length > 0) {
-      selectVt(liveTabs()[0]?.vtId ?? existing[0].vtId);
+    // The SSE reader lives for the session. Do not wait for EOF to open the first VT.
+    void connectSse();
+    if (vts.size > 0) {
+      selectVt(liveTabs()[0]?.vtId ?? vts.keys().next().value);
     } else {
       await createVt();
     }
-    connectSse();
   }
 
-  async function bootstrap() {
-    let token = null;
-    if (window.location.hash && window.location.hash.startsWith("#token=")) {
-      token = window.location.hash.slice("#token=".length);
-      history.replaceState(null, "", window.location.pathname);
-    }
-    if (token) {
-      loginStatus.textContent = "Exchanging one-time login token...";
-      const res = await fetch("/api/session", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token }),
-      });
-      if (!res.ok) {
-        setLoginError("Invalid, expired, or already used login token. Restart TruffleShell.");
-        return;
-      }
-      const data = await res.json();
-      bearer = data.bearer;
-      sessionStorage.setItem(SESSION_KEY, bearer);
-      await enterConsole();
-      return;
-    }
-    const saved = sessionStorage.getItem(SESSION_KEY);
-    if (saved) {
-      bearer = saved;
-      await enterConsole();
-      return;
-    }
-    setLoginError("Open the full URL printed by TruffleShell (with #token=...) to log in.");
-  }
-
-  inputLine.addEventListener("compositionstart", () => { composing = true; });
-  inputLine.addEventListener("compositionend", () => { composing = false; });
-
-  inputForm.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    if (composing || !activeVtId) return;
-    const text = inputLine.value;
-    inputLine.value = "";
-    await sendInput(activeVtId, text + "\n");
+  bootstrap().catch(() => {
+    showLoginError("Failed to initialize Web Console.");
   });
-
-  new ResizeObserver(scheduleResize).observe(screenEl);
-  btnNewVt.addEventListener("click", async () => {
-    btnNewVt.disabled = true;
-    try {
-      await createVt();
-    } finally {
-      btnNewVt.disabled = false;
-    }
-  });
-  btnCtrlC.addEventListener("click", () => sendInterrupt(activeVtId));
-  btnCloseVt.addEventListener("click", () => closeVt(activeVtId));
-
-  window.addEventListener("keydown", (e) => {
-    if (e.altKey && !e.ctrlKey && !e.metaKey && e.key >= "1" && e.key <= "9") {
-      const idx = parseInt(e.key, 10) - 1;
-      const sorted = liveTabs();
-      if (idx < sorted.length) {
-        e.preventDefault();
-        selectVt(sorted[idx].vtId);
-      }
-    } else if (e.ctrlKey && e.key.toLowerCase() === "c" && !window.getSelection().toString()) {
-      if (activeVtId && document.activeElement === inputLine && inputLine.value.length === 0) {
-        e.preventDefault();
-        sendInterrupt(activeVtId);
-      }
-    }
-  });
-
-  window.addEventListener("beforeunload", () => {
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    if (sseAbort) sseAbort.abort();
-  });
-
-  bootstrap();
 })();

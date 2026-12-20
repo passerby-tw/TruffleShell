@@ -69,7 +69,14 @@ public final class BytePipe implements AutoCloseable {
             }
         }
     }
-    private final OutputStream output = new Writer(true);
+    private final Writer output = new Writer(true);
+    /** All or nothing, without waiting for a reader or writing a partial request. */
+    synchronized boolean offer(byte[] src) throws IOException {
+        writable(output);
+        if (src.length > bytes.length - size) return false;
+        writeBytes(src, 0, src.length, output);
+        return true;
+    }
     /** A child can cancel its blocked inherited write without closing the shared writer. */
     static OutputStream borrowWriter(OutputStream stream) {
         return stream instanceof BytePipe.Writer writer ? writer.fork() : null;

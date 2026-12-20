@@ -74,17 +74,18 @@ Explicit paths (`./`, `../`, `/`) also support controlled shebang dispatch for `
 
 ### Web console (optional)
 
-Start the interactive shell with an embedded localhost-only Web Console (disabled by default):
+The optional `web-xterm` profile packages JLine for shell editing and xterm.js for the browser. The build expects five files in the Maven local repository under `truffleshell/web/` (normally `~/.m2/repository/truffleshell/web/`). Place `xterm.js`, `xterm.css` and `XTERM-LICENSE` from `@xterm/xterm` 5.5.0, `addon-fit.js` from `@xterm/addon-fit` 0.10.0, and `JLINE-LICENSE` from JLine 3.30.17 there. [dist/pom.xml](dist/pom.xml) lists the expected asset checksums.
 
 ```sh
+mvn -Pall,web-xterm clean package
 java -jar dist/target/truffleshell/truffleshell.jar --web
-java -jar dist/target/truffleshell/truffleshell.jar --web=8080
 ```
 
-- Interactive mode only; `--web` selects an ephemeral port and `--web=<port>` accepts `1`–`65535`. Cannot be combined with `--boot`, `-c`, or a script file.
-- Binds strictly to `127.0.0.1` and prints a one-time `http://127.0.0.1:<port>/#token=...` URL (5-minute TTL) to stderr after PID 1 is ready. Uses JDK's built-in `HttpServer`, zero external dependencies, strict `Host`/`Origin` checks, and CSP.
-- Provides a full-screen multi-VT console over one multiplexed SSE stream (up to 8 Web VTs, `Alt+1..9` switching, resize, `Ctrl-C`, basic ANSI/SGR and clear-screen, 256 KiB / 4,096-event ring buffer per VT, and 30 s reconnect grace).
-- `exit` inside a Web VT closes only that VT; `shutdown` stops the whole TruffleShell JVM. Closing the host CLI shuts down all Web VTs and releases the port.
+Open the one-time URL printed to stderr. The token expires after five minutes. The server listens on `127.0.0.1` and chooses a free port. Use `--web=8080` to select a port. Web mode requires an interactive session and cannot be combined with `--boot`, `-c`, or a script file.
+
+- Open up to eight Web terminals and use `Alt+1` through `Alt+8` to switch between live tabs. A disconnected browser has a 30-second reconnect window.
+- At the `tsh>` prompt, use the arrow keys for editing and history, Tab for command completion, and Ctrl-C to cancel the current line. When a program owns the terminal, it receives input directly and Ctrl-C targets that program.
+- `exit` or Ctrl-D on an empty line returns from a nested shell or closes the current Web terminal. `shutdown` stops the whole JVM. Confirming shutdown in the host console also closes all Web terminals.
 
 ## Maven profiles
 
@@ -95,6 +96,7 @@ java -jar dist/target/truffleshell/truffleshell.jar --web=8080
 | `-Pjava` | Espresso for Java apps and JDK tools (`javac`, `javap`, `jar`, `javadoc`) |
 | `-Ppython` | GraalPy (`--version`, `-c`, `.py`, REPL, pure-Python `VIRTUAL_ENV`, managed `subprocess`) |
 | `-Pwasm` | GraalWasm and `share/wasm/coreutils.wasm` |
+| `-Pweb-xterm` | JLine and local xterm.js assets for the [Web console](#web-console-optional). Combine with `all` or `js`. |
 | `-Pparser-wasm` | Optional Rust-built `deno_task_shell.wasm` parser bridge ([parser-wasm/](parser-wasm/)) |
 
 Selecting individual runtime profiles deactivates `all`; include `js` to boot TBox (for example `mvn -Pjs,wasm,parser-wasm clean package`). Check the active runtimes and parser with `runtime list`. Without `parser-wasm` (or GraalWasm), `tsh` uses `js-fallback`.

@@ -18,6 +18,13 @@
     <coreutils.download>${project.build.directory}/${coreutils.release}.tar.gz</coreutils.download>
     <js.lib.artifacts>js-language,regex,icu4j,xz</js.lib.artifacts>
     <espresso.lib.artifacts>espresso-language,espresso-libs-resources,espresso-shared,truffle-nfi,truffle-nfi-libffi,truffle-nfi-panama,llvm-api,llvm-language,llvm-language-native,llvm-language-native-resources,llvm-language-nfi,antlr4</espresso.lib.artifacts>
+    <jline.lib.artifacts>jline-terminal,jline-reader</jline.lib.artifacts>
+    <xterm.version>5.5.0</xterm.version>
+    <xterm.addon.fit.version>0.10.0</xterm.addon.fit.version>
+    <xterm.js.sha256>1f991ac3b4b283ebf96e60ae23a00a52765dd3a2e46fa6fdda9f1aab032f7495</xterm.js.sha256>
+    <xterm.css.sha256>ba8e6985669488981ccf40c0cefe3aba80722cb6c92de7ad628b0bd717faf2b6</xterm.css.sha256>
+    <addon.fit.sha256>bdaefa370b1bfc42ee88d46fe6072400902a4d4b2d45cd93438dda9b23c97089</addon.fit.sha256>
+    <xterm.license.sha256>b569f629d00f2626a8100df2a1798210535621e42164dfd426a6fe5aac7b0ccd</xterm.license.sha256>
     <python.lib.artifacts>python-language,python-resources,regex,icu4j,xz,profiler-tool,json</python.lib.artifacts>
   </properties>
   <dependencies>
@@ -128,6 +135,16 @@
                     <include>LICENSE</include>
                   </includes>
                 </fileset>
+                <fileset>
+                  <directory>${espressh.distribution}/share/web</directory>
+                  <includes>
+                    <include>xterm.js</include>
+                    <include>xterm.css</include>
+                    <include>addon-fit.js</include>
+                    <include>XTERM-LICENSE</include>
+                    <include>JLINE-LICENSE</include>
+                  </includes>
+                </fileset>
               </filesets>
             </configuration>
           </execution>
@@ -165,7 +182,7 @@
                   <mainClass>org.espressh.runtime.TruffleShell</mainClass>
                   <manifestEntries>
                     <Multi-Release>true</Multi-Release>
-                    <Class-Path>lib/js-language-${graalvm.version}.jar lib/regex-${graalvm.version}.jar lib/icu4j-${graalvm.version}.jar lib/xz-${graalvm.version}.jar lib/wasm-language-${graalvm.version}.jar lib/espresso-language-${graalvm.version}.jar lib/espresso-libs-resources-${graalvm.version}.jar lib/espresso-shared-${graalvm.version}.jar lib/truffle-nfi-${graalvm.version}.jar lib/truffle-nfi-libffi-${graalvm.version}.jar lib/truffle-nfi-panama-${graalvm.version}.jar lib/llvm-api-${graalvm.version}.jar lib/llvm-language-${graalvm.version}.jar lib/llvm-language-native-${graalvm.version}.jar lib/llvm-language-native-resources-${graalvm.version}.jar lib/llvm-language-nfi-${graalvm.version}.jar lib/antlr4-${graalvm.version}.jar lib/python-language-${graalvm.version}.jar lib/python-resources-${graalvm.version}.jar lib/profiler-tool-${graalvm.version}.jar lib/json-${graalvm.version}.jar</Class-Path>
+                    <Class-Path>lib/js-language-${graalvm.version}.jar lib/regex-${graalvm.version}.jar lib/icu4j-${graalvm.version}.jar lib/xz-${graalvm.version}.jar lib/wasm-language-${graalvm.version}.jar lib/espresso-language-${graalvm.version}.jar lib/espresso-libs-resources-${graalvm.version}.jar lib/espresso-shared-${graalvm.version}.jar lib/truffle-nfi-${graalvm.version}.jar lib/truffle-nfi-libffi-${graalvm.version}.jar lib/truffle-nfi-panama-${graalvm.version}.jar lib/llvm-api-${graalvm.version}.jar lib/llvm-language-${graalvm.version}.jar lib/llvm-language-native-${graalvm.version}.jar lib/llvm-language-native-resources-${graalvm.version}.jar lib/llvm-language-nfi-${graalvm.version}.jar lib/antlr4-${graalvm.version}.jar lib/python-language-${graalvm.version}.jar lib/python-resources-${graalvm.version}.jar lib/profiler-tool-${graalvm.version}.jar lib/json-${graalvm.version}.jar lib/jline-terminal-${jline.version}.jar lib/jline-reader-${jline.version}.jar</Class-Path>
                   </manifestEntries>
                 </transformer>
               </transformers>
@@ -310,6 +327,112 @@
                   <includeTypes>jar</includeTypes>
                   <includeScope>provided</includeScope>
                   <outputDirectory>${espressh.distribution}/lib</outputDirectory>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+        </plugins>
+      </build>
+    </profile>
+    <profile>
+      <id>web-xterm</id>
+      <dependencies>
+        <dependency>
+          <groupId>org.jline</groupId>
+          <artifactId>jline-terminal</artifactId>
+          <version>${jline.version}</version>
+          <scope>provided</scope>
+          <exclusions>
+            <exclusion>
+              <groupId>org.jline</groupId>
+              <artifactId>jline-native</artifactId>
+            </exclusion>
+          </exclusions>
+        </dependency>
+        <dependency>
+          <groupId>org.jline</groupId>
+          <artifactId>jline-reader</artifactId>
+          <version>${jline.version}</version>
+          <scope>provided</scope>
+          <exclusions>
+            <exclusion>
+              <groupId>org.jline</groupId>
+              <artifactId>jline-native</artifactId>
+            </exclusion>
+          </exclusions>
+        </dependency>
+      </dependencies>
+      <build>
+        <plugins>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-dependency-plugin</artifactId>
+            <version>3.8.1</version>
+            <executions>
+              <execution>
+                <id>copy-web-xterm-jline</id>
+                <phase>package</phase>
+                <goals><goal>copy-dependencies</goal></goals>
+                <configuration>
+                  <includeArtifactIds>${jline.lib.artifacts}</includeArtifactIds>
+                  <includeTypes>jar</includeTypes>
+                  <includeScope>provided</includeScope>
+                  <outputDirectory>${espressh.distribution}/lib</outputDirectory>
+                </configuration>
+              </execution>
+            </executions>
+          </plugin>
+          <plugin>
+            <groupId>org.apache.maven.plugins</groupId>
+            <artifactId>maven-antrun-plugin</artifactId>
+            <executions>
+              <execution>
+                <id>bundle-web-xterm</id>
+                <phase>package</phase>
+                <goals><goal>run</goal></goals>
+                <configuration>
+                  <target>
+                    <property name="web.cache" location="${maven.settings.localRepository}/truffleshell/web"/>
+                    <fail message="xterm.js assets unavailable in ${web.cache}. Download xterm.js, xterm.css, addon-fit.js, XTERM-LICENSE, and JLINE-LICENSE first.">
+                      <condition>
+                        <not>
+                          <and>
+                            <available file="${web.cache}/xterm.js" type="file"/>
+                            <available file="${web.cache}/xterm.css" type="file"/>
+                            <available file="${web.cache}/addon-fit.js" type="file"/>
+                            <available file="${web.cache}/XTERM-LICENSE" type="file"/>
+                            <available file="${web.cache}/JLINE-LICENSE" type="file"/>
+                          </and>
+                        </not>
+                      </condition>
+                    </fail>
+                    <checksum file="${web.cache}/xterm.js" algorithm="SHA-256" property="actual.xterm.js"/>
+                    <fail message="xterm.js SHA-256 mismatch">
+                      <condition><not><equals arg1="${actual.xterm.js}" arg2="${xterm.js.sha256}"/></not></condition>
+                    </fail>
+                    <checksum file="${web.cache}/xterm.css" algorithm="SHA-256" property="actual.xterm.css"/>
+                    <fail message="xterm.css SHA-256 mismatch">
+                      <condition><not><equals arg1="${actual.xterm.css}" arg2="${xterm.css.sha256}"/></not></condition>
+                    </fail>
+                    <checksum file="${web.cache}/addon-fit.js" algorithm="SHA-256" property="actual.addon.fit"/>
+                    <fail message="addon-fit.js SHA-256 mismatch">
+                      <condition><not><equals arg1="${actual.addon.fit}" arg2="${addon.fit.sha256}"/></not></condition>
+                    </fail>
+                    <checksum file="${web.cache}/XTERM-LICENSE" algorithm="SHA-256" property="actual.xterm.license"/>
+                    <fail message="XTERM-LICENSE SHA-256 mismatch">
+                      <condition><not><equals arg1="${actual.xterm.license}" arg2="${xterm.license.sha256}"/></not></condition>
+                    </fail>
+                    <mkdir dir="${espressh.distribution}/share/web"/>
+                    <copy todir="${espressh.distribution}/share/web" overwrite="true">
+                      <fileset dir="${web.cache}">
+                        <include name="xterm.js"/>
+                        <include name="xterm.css"/>
+                        <include name="addon-fit.js"/>
+                        <include name="XTERM-LICENSE"/>
+                        <include name="JLINE-LICENSE"/>
+                      </fileset>
+                    </copy>
+                  </target>
                 </configuration>
               </execution>
             </executions>

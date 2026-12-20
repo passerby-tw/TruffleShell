@@ -11,6 +11,8 @@ import java.io.PrintStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
@@ -35,9 +37,8 @@ import org.espressh.core.VirtualTerminalService;
 
 /**
  * Localhost-only Web Console frontend over TruffleShell's existing {@link VirtualTerminalService}.
- * Zero external dependencies: uses JDK's built-in {@link HttpServer}, a single multiplexed SSE
- * output stream, and separate POST/DELETE control endpoints (TRUFFLESHELL-WEB-CONSOLE-PLAN v0.2
- * Scheme A).
+ * Uses the JDK's {@link HttpServer}, a multiplexed SSE output stream, JLine editing and
+ * locally packaged xterm.js assets.
  */
 public final class WebConsole implements AutoCloseable {
   static final int MAX_VTS_PER_SESSION = 8;
@@ -47,7 +48,7 @@ public final class WebConsole implements AutoCloseable {
   static final long HEARTBEAT_SECONDS = 10L;
 
   private static final String CSP_HEADER =
-      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+      "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; "
           + "frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
   private static final String WEB_RESOURCE_BASE = "META-INF/truffleshell/web/";
 
@@ -66,6 +67,9 @@ public final class WebConsole implements AutoCloseable {
   private final byte[] indexHtml;
   private final byte[] appJs;
   private final byte[] styleCss;
+  private final byte[] xtermJs;
+  private final byte[] xtermCss;
+  private final byte[] addonFitJs;
 
   private final ExecutorService httpExecutor =
       Executors.newCachedThreadPool(
@@ -112,6 +116,22 @@ public final class WebConsole implements AutoCloseable {
     this.appJs = loadResource(WEB_RESOURCE_BASE + "app.js");
     this.styleCss = loadResource(WEB_RESOURCE_BASE + "style.css");
 
+    if (!isJlineAvailable()) {
+      throw new KernelException(
+          ErrorCode.CONFIG_ERROR,
+          "Web console requires JLine sidecar JARs in lib/ (build with -Pall,web-xterm)");
+    }
+    Path artifact = initRequest.classpath().isEmpty() ? null : initRequest.classpath().get(0);
+    Path shareWeb = resolveShareWeb(artifact);
+    if (shareWeb == null) {
+      throw new KernelException(
+          ErrorCode.CONFIG_ERROR,
+          "Web console requires xterm.js assets in share/web/ (build with -Pall,web-xterm)");
+    }
+    this.xtermJs = Files.readAllBytes(shareWeb.resolve("xterm.js"));
+    this.xtermCss = Files.readAllBytes(shareWeb.resolve("xterm.css"));
+    this.addonFitJs = Files.readAllBytes(shareWeb.resolve("addon-fit.js"));
+
     SecureRandom rng = new SecureRandom();
     byte[] rawLogin = new byte[16];
     rng.nextBytes(rawLogin);
@@ -128,6 +148,9 @@ public final class WebConsole implements AutoCloseable {
     server.createContext("/", this::handleRoot);
     server.createContext("/app.js", ex -> serveStatic(ex, "application/javascript; charset=utf-8", appJs));
     server.createContext("/style.css", ex -> serveStatic(ex, "text/css; charset=utf-8", styleCss));
+    server.createContext("/vendor/xterm.js", ex -> serveStatic(ex, "application/javascript; charset=utf-8", xtermJs));
+    server.createContext("/vendor/xterm.css", ex -> serveStatic(ex, "text/css; charset=utf-8", xtermCss));
+    server.createContext("/vendor/addon-fit.js", ex -> serveStatic(ex, "application/javascript; charset=utf-8", addonFitJs));
     server.createContext("/api/session", this::handleSessionExchange);
     server.createContext("/api/events", this::handleEvents);
     server.createContext("/api/vt", this::handleVt);
@@ -455,14 +478,17 @@ public final class WebConsole implements AutoCloseable {
           initRequest.cwd(),
           initRequest.environment(),
           initRequest.classpath());
+      // Construct the editor before allocating a shell PID or registering a VT.
+      WebLineEditor editor;
+      try {
+        editor = session.prepareLineEditor(cols, rows);
+      } catch (IOException | LinkageError editorFailure) {
+        throw new KernelException(ErrorCode.START_FAILED, "Line editor init failed", editorFailure);
+      }
       JVK.TerminalExecution created = kernel.startTerminal(
-          1L,
-          shellReq,
-          false,
-          new VirtualTerminalService.Size(cols, rows),
-          session.out(),
-          session.err(),
-          8192);
+          1L, shellReq, pid -> kernel.terminals().attach(
+              pid, false, new VirtualTerminalService.Size(cols, rows), session.out(),
+              session.err(), WebTerminalSession.INPUT_CAPACITY_BYTES, editor));
       session.attach(created.terminal(), created.execution().process().pid());
       created.execution().cleanupCompletion().whenComplete(
           (ignored, failure) -> finishSession(session, true, failure));
@@ -535,6 +561,7 @@ public final class WebConsole implements AutoCloseable {
     }
     try {
       kernel.terminals().resize(fid, new VirtualTerminalService.Size(cols, rows));
+      vt.resizeLineEditor(cols, rows);
       sendJson(ex, 200, "{\"ok\":true}");
     } catch (KernelException gone) {
       sendJson(ex, 409, "{\"error\":\"" + gone.code().name() + "\"}");
@@ -787,6 +814,29 @@ public final class WebConsole implements AutoCloseable {
       out[i * 2 + 1] = digits[v & 0x0f];
     }
     return new String(out);
+  }
+
+  private static boolean isJlineAvailable() {
+    try {
+      Class.forName("org.jline.terminal.impl.LineDisciplineTerminal", false, WebConsole.class.getClassLoader());
+      Class.forName("org.jline.reader.LineReaderBuilder", false, WebConsole.class.getClassLoader());
+      return true;
+    } catch (ClassNotFoundException | LinkageError missing) {
+      return false;
+    }
+  }
+
+  private static Path resolveShareWeb(Path artifact) {
+    if (artifact == null) return null;
+    Path dir = artifact.toAbsolutePath().normalize().getParent();
+    if (dir == null) return null;
+    Path webDir = dir.resolve("share").resolve("web");
+    if (Files.isRegularFile(webDir.resolve("xterm.js"))
+        && Files.isRegularFile(webDir.resolve("xterm.css"))
+        && Files.isRegularFile(webDir.resolve("addon-fit.js"))) {
+      return webDir;
+    }
+    return null;
   }
 
   private static byte[] loadResource(String path) throws IOException {

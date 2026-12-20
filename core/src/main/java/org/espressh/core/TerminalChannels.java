@@ -2,6 +2,7 @@ package org.espressh.core;
 
 import java.io.*;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 
 /** VTS-owned byte endpoints. No Context, execution object or guest callback. */
 final class TerminalChannels implements AutoCloseable {
@@ -11,22 +12,24 @@ final class TerminalChannels implements AutoCloseable {
     private final BytePipe inputQueue;
     private final Map<Long, InputEndpoint> readers = new HashMap<>();
     private long foregroundPid;
-    private boolean closed, eof;
+    private final boolean echoOnRead;
+    private boolean closed, eof, skipEditedLf;
     private BytePipe frontendOutput;
     private boolean echoAfterCr;
     private int echoAsciiTail;
     private long echoPid;
     private final java.util.concurrent.atomic.AtomicLong echoReset = new java.util.concurrent.atomic.AtomicLong();
     private long echoSeenReset;
-    TerminalChannels(OutputStream out,OutputStream err,int capacity) {
+    TerminalChannels(OutputStream out,OutputStream err,int capacity,boolean echoOnRead) {
         this.out=Objects.requireNonNull(out);this.err=Objects.requireNonNull(err);
         inputQueue = new BytePipe(capacity);
+        this.echoOnRead = echoOnRead;
     }
     TerminalChannels(int capacity) {
         this(new BytePipe(capacity), capacity);
     }
     private TerminalChannels(BytePipe output, int capacity) {
-        this(output.output(), output.output(), capacity);
+        this(output.output(), output.output(), capacity, false);
         frontendOutput=output;
     }
     InputStream frontendOutput() {
@@ -64,6 +67,14 @@ final class TerminalChannels implements AutoCloseable {
         @Override public int read(byte[] bytes, int offset, int length) throws IOException {
             Objects.checkFromIndexSize(offset, length, bytes.length);
             if (length == 0) return 0;
+            int count = take(bytes, offset, length, 0);
+            if (echoOnRead && count > 0) echo(pid, bytes, offset, count);
+            return count;
+        }
+
+        private int take(byte[] bytes, int offset, int length, long timeoutMillis) throws IOException {
+            long deadline = timeoutMillis > 0
+                    ? System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis) : 0;
             synchronized (inputQueue) {
                 while (true) {
                     checkReadable();
@@ -77,7 +88,8 @@ final class TerminalChannels implements AutoCloseable {
                         // A ready pipe read cannot release the monitor between
                         // checking foreground ownership and consuming bytes.
                         if (eof || inputQueue.input().available() > 0) {
-                            if (skipInitialLf) {
+                            if (skipInitialLf || skipEditedLf) {
+                                skipEditedLf = false;
                                 skipInitialLf = false;
                                 int value = inputQueue.input().read();
                                 if (value == '\n') continue;
@@ -92,7 +104,13 @@ final class TerminalChannels implements AutoCloseable {
                         }
                     }
                     try {
-                        inputQueue.wait();
+                        if (timeoutMillis <= 0) {
+                            inputQueue.wait();
+                        } else {
+                            long left = deadline - System.nanoTime();
+                            if (left <= 0) return VirtualTerminalService.KeyInput.TIMEOUT;
+                            TimeUnit.NANOSECONDS.timedWait(inputQueue, left);
+                        }
                     } catch (InterruptedException interrupted) {
                         Thread.currentThread().interrupt();
                         throw new InterruptedIOException("Terminal input interrupted");
@@ -109,6 +127,31 @@ final class TerminalChannels implements AutoCloseable {
                 return shellInterruptPending && queued < Integer.MAX_VALUE ? queued + 1 : queued;
             }
         }
+    }
+
+    VirtualTerminalService.KeyInput keyInput(long pid) throws IOException {
+        InputEndpoint endpoint;
+        synchronized (inputQueue) {
+            endpoint = readers.get(pid);
+            if (endpoint == null || endpoint.released) throw new IOException("RESOURCE_CLOSED");
+        }
+        byte[] one = new byte[1];
+        return timeout -> {
+            synchronized (inputQueue) {
+                int count = endpoint.take(one, 0, 1, timeout);
+                if (count < 0) return count;
+                // Finish an edited CRLF even if the next byte goes to another endpoint.
+                if (one[0] == '\r') {
+                    skipEditedLf = true;
+                    endpoint.lastByte = '\n';
+                }
+                return one[0] & 0xff;
+            }
+        };
+    }
+
+    boolean offerInput(byte[] bytes) throws IOException {
+        return inputQueue.offer(bytes);
     }
 
     ProcessIo endpoint(long pid) {
@@ -137,6 +180,9 @@ final class TerminalChannels implements AutoCloseable {
     }
     /** Display copy only; foreground input remains byte-for-byte unchanged. */
     void echo(long pid, byte[] bytes) throws IOException {
+        echo(pid, bytes, 0, bytes.length);
+    }
+    private void echo(long pid, byte[] bytes, int offset, int count) throws IOException {
         synchronized(out) {
             long reset = echoReset.get();
             if (echoPid != pid || echoSeenReset != reset) {
@@ -146,7 +192,8 @@ final class TerminalChannels implements AutoCloseable {
                 echoSeenReset = reset;
             }
             ByteArrayOutputStream display = new ByteArrayOutputStream();
-            for (byte b : bytes) {
+            for (int i = offset; i < offset + count; ++i) {
+                byte b = bytes[i];
                 if (b == 8 || b == 127) {
                     if (echoAsciiTail > 0) {
                         display.write(8); display.write(' '); display.write(8);
@@ -181,6 +228,7 @@ final class TerminalChannels implements AutoCloseable {
         synchronized (inputQueue) {
             echoReset.incrementAndGet();
             inputQueue.discardPending();
+            skipEditedLf = false;
             reader(pid).shellInterruptPending = true;
             inputQueue.notifyAll();
         }

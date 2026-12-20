@@ -282,8 +282,7 @@ function outcomeStatus(outcome) {
 
 function confirmShutdown() {
   while (true) {
-    sys.writeOut("Shut down TruffleShell and stop all running programs? [Y/n] ");
-    const reply = sys.readLine();
+    const reply = sys.readLine("Shut down TruffleShell and stop all running programs? [Y/n] ");
     if (reply.eof) return false;
     if (reply.interrupted) {
       sys.writeOut("\n");
@@ -758,8 +757,7 @@ function resolveStageCommand(stage, isLastStage) {
 }
 
 while (true) {
-  sys.writeOut("tsh> ");
-  const input = sys.readLine();
+  const input = sys.readLine("tsh> ");
   if (input.eof) break;
   if (input.interrupted) {
     sys.writeOut("\n");

@@ -23,6 +23,21 @@ public final class VirtualTerminalService {
 
   public record Terminal(long id, long frontendId, boolean hostConsole) {}
 
+  /** Host-only, per-terminal editor. Invoked by the shell outside the VTS monitor. */
+  @FunctionalInterface
+  public interface LineEditor {
+    EditedLine readLine(String prompt, KeyInput input) throws java.io.IOException;
+  }
+
+  @FunctionalInterface
+  public interface KeyInput {
+    int TIMEOUT = -2;
+    /** Read one unsigned byte, -1 for EOF or TIMEOUT. Zero timeout waits indefinitely. */
+    int read(long timeoutMillis) throws java.io.IOException;
+  }
+
+  public record EditedLine(String text, boolean eof, boolean interrupted) {}
+
   public record Size(int columns, int rows) {
     public Size {
       if (columns <= 0 || rows <= 0) {
@@ -48,6 +63,7 @@ public final class VirtualTerminalService {
     final Terminal terminal;
     final List<Long> foreground = new ArrayList<>();
     TerminalChannels channels;
+    LineEditor editor;
     Phase phase = Phase.ACTIVE;
     Size size;
     CloseIntent intent;
@@ -115,10 +131,17 @@ public final class VirtualTerminalService {
       java.io.OutputStream out,
       java.io.OutputStream err,
       int inputCapacity) {
-    TerminalChannels channels = new TerminalChannels(out, err, inputCapacity);
+    return attach(rootPid, hostConsole, size, out, err, inputCapacity, null);
+  }
+
+  public synchronized Terminal attach(
+      long rootPid, boolean hostConsole, Size size, java.io.OutputStream out,
+      java.io.OutputStream err, int inputCapacity, LineEditor editor) {
+    TerminalChannels channels = new TerminalChannels(out, err, inputCapacity, editor != null);
     Terminal terminal = attach(rootPid, hostConsole, size);
     State s = state(terminal.id());
     s.channels = channels;
+    s.editor = editor;
     s.updateInputForeground();
     return terminal;
   }
@@ -169,7 +192,35 @@ public final class VirtualTerminalService {
     return s.channels.endpoint(pid);
   }
 
-  /** Queue input at the terminal; the foreground snapshot is only for display echo. */
+  /** Returns null for terminals using plain stream input. Never start a new reader on release. */
+  public EditedLine readEditedLine(long terminalId, long pid, String prompt)
+      throws java.io.IOException {
+    LineEditor editor;
+    KeyInput input;
+    synchronized (this) {
+      State s = state(terminalId);
+      editor = s.editor;
+      if (editor == null) return null;
+      if (s.phase == Phase.CLOSING || s.foreground.get(s.foreground.size() - 1) != pid)
+        throw new java.io.IOException("Shell no longer in foreground");
+      input = s.channels.keyInput(pid);
+    }
+    return java.util.Objects.requireNonNull(editor.readLine(prompt, input));
+  }
+
+  /** Atomically enqueue a frontend frame. Edited terminals echo only at consumption time. */
+  public boolean offerInput(long frontendId, byte[] bytes) throws java.io.IOException {
+    TerminalChannels channels;
+    synchronized (this) {
+      State s = frontend(frontendId);
+      if (s.phase == Phase.CLOSING || s.editor == null)
+        throw new KernelException(ErrorCode.INVALID_STATE, "No active edited terminal");
+      channels = s.channels;
+    }
+    return channels.offerInput(bytes);
+  }
+
+  /** Queue input at the terminal. The foreground snapshot is only for display echo. */
   public void input(long frontendId, byte[] bytes) throws java.io.IOException {
     TerminalChannels channels;
     boolean echo;
@@ -183,7 +234,7 @@ public final class VirtualTerminalService {
         throw new KernelException(ErrorCode.INVALID_STATE, "No frontend byte endpoints");
       }
       channels = s.channels;
-      echo = !s.terminal.hostConsole();
+      echo = s.editor == null && !s.terminal.hostConsole();
       pid = s.foreground.get(s.foreground.size() - 1);
     }
     byte[] snapshot = bytes.clone();

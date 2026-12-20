@@ -820,7 +820,8 @@ final class JavaScriptRuntime implements JvpRuntime {
                 throw new IllegalArgumentException("CONFIG_ERROR: startPipeline expects 1 argument");
               return api.startPipeline(args[0]);
             });
-    members.put("readLine", (ProxyExecutable) args -> readLine(io.in()));
+    members.put("readLine", (ProxyExecutable) args ->
+        readLine(api, io, args.length == 0 ? "" : args[0].asString()));
     members.put(
         "writeOut",
         (ProxyExecutable)
@@ -1059,9 +1060,19 @@ final class JavaScriptRuntime implements JvpRuntime {
     return ProxyArray.fromList(items);
   }
 
-  private static ProxyObject readLine(InputStream in) {
-    ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+  private static ProxyObject readLine(JvkProcessApi api, ProcessIo io, String prompt) {
     try {
+      var edited = api.readEditedLine(prompt);
+      if (edited != null) {
+        return ProxyObject.fromMap(Map.of(
+            "eof", edited.eof(), "interrupted", edited.interrupted(), "text", edited.text()));
+      }
+      if (!prompt.isEmpty()) {
+        io.out().write(prompt.getBytes(StandardCharsets.UTF_8));
+        io.out().flush();
+      }
+      InputStream in = io.in();
+      ByteArrayOutputStream buffer = new ByteArrayOutputStream();
       int value;
       while ((value = in.read()) != -1 && value != '\n' && value != '\r') {
         if (value == 3) {
