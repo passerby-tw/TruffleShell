@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TruffleShell Web Console</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main id="login-view" class="login-view">
+    <div class="login-box">
+      <h1>TruffleShell</h1>
+      <p class="notice">
+        Localhost-only virtual console sharing the running JVM. Web shells have
+        terminal-root privileges: <code>exit</code> closes only this tab, while
+        explicit <code>shutdown</code> stops the entire JVM. Losing this tab's
+        session after disconnect timeout requires restarting TruffleShell.
+      </p>
+      <p id="login-status" class="status">Waiting for login token...</p>
+    </div>
+  </main>
+
+  <section id="console-view" class="console-view hidden" aria-label="Virtual console">
+    <header class="tab-bar">
+      <div id="vt-tabs" class="vt-tabs" role="tablist"></div>
+      <button id="btn-new-vt" class="bar-btn" type="button" title="New virtual terminal">+</button>
+      <div class="bar-spacer"></div>
+      <span id="conn-status" class="conn-badge">connecting</span>
+      <button id="btn-ctrl-c" class="bar-btn" type="button" title="Send interrupt (Ctrl-C)">Ctrl-C</button>
+      <button id="btn-close-vt" class="bar-btn" type="button" title="Close active VT">Close</button>
+    </header>
+
+    <div id="screen" class="screen" role="log" aria-live="polite"></div>
+
+    <form id="input-form" class="input-bar" autocomplete="off">
+      <span class="prompt-glyph">&gt;</span>
+      <input id="input-line" type="text" placeholder="Type command and press Enter (Alt+1..9 switches tty)" spellcheck="false" autocomplete="off">
+      <button class="bar-btn" type="submit">Send</button>
+    </form>
+  </section>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -9,9 +9,14 @@ import org.espressh.core.*;
 /** Host boot and assembly for the packaged shell or an explicit managed init. */
 public final class HostLauncher {
     private HostLauncher() {}
-    public record Prepared(BootPlan boot, Path hostJavaHome, String entryClass, boolean oneShot) {
+    public record Prepared(
+        BootPlan boot, Path hostJavaHome, String entryClass, boolean oneShot, Integer webPort) {
         public Prepared(BootPlan boot, Path hostJavaHome, String entryClass) {
-            this(boot, hostJavaHome, entryClass, false);
+            this(boot, hostJavaHome, entryClass, false, null);
+        }
+
+        public Prepared(BootPlan boot, Path hostJavaHome, String entryClass, boolean oneShot) {
+            this(boot, hostJavaHome, entryClass, oneShot, null);
         }
     }
     public static Prepared prepare(Path runningArtifact,List<String> argv,Path cwd,Map<String,String> env) throws IOException {
@@ -22,21 +27,36 @@ public final class HostLauncher {
                     && jar.getJarEntry(JavaScriptRuntime.TBOX_RESOURCE)!=null;
         }
         boolean oneShot = false;
+        Integer webPort = null;
+        List<String> effectiveArgv = argv;
+        if (packaged && (argv.isEmpty() || !argv.get(0).equals("--boot"))) {
+            var parsedWeb = extractWebOption(argv);
+            webPort = parsedWeb.webPort();
+            effectiveArgv = parsedWeb.rest();
+        }
         BootPlan boot;
-        if (argv.size() > 0 && argv.get(0).equals("--boot")) {
-            boot = BootPlan.split(argv, cwd, env);
+        if (effectiveArgv.size() > 0 && effectiveArgv.get(0).equals("--boot")) {
+            if (webPort != null) {
+                throw new KernelException(
+                    ErrorCode.CONFIG_ERROR, "--web cannot be combined with --boot");
+            }
+            boot = BootPlan.split(effectiveArgv, cwd, env);
         } else if (packaged) {
-            if (argv.isEmpty()
-                    || (argv.size() == 1
-                        && (argv.get(0).equals(JavaScriptRuntime.TBOX_INIT_ENTRY)
-                            || argv.get(0).equals(JavaScriptRuntime.LEGACY_INIT_ENTRY)))) {
-                boot = BootPlan.packaged(runningArtifact, argv, cwd, env);
+            if (effectiveArgv.isEmpty()
+                    || (effectiveArgv.size() == 1
+                        && (effectiveArgv.get(0).equals(JavaScriptRuntime.TBOX_INIT_ENTRY)
+                            || effectiveArgv.get(0).equals(JavaScriptRuntime.LEGACY_INIT_ENTRY)))) {
+                boot = BootPlan.packaged(runningArtifact, effectiveArgv, cwd, env);
             } else {
+                if (webPort != null) {
+                    throw new KernelException(
+                        ErrorCode.CONFIG_ERROR, "--web is only supported in interactive mode");
+                }
                 oneShot = true;
-                boot = BootPlan.packagedOneShot(runningArtifact, parseOneShotArgs(argv), cwd, env);
+                boot = BootPlan.packagedOneShot(runningArtifact, parseOneShotArgs(effectiveArgv), cwd, env);
             }
         } else {
-            boot = BootPlan.split(argv, cwd, env);
+            boot = BootPlan.split(effectiveArgv, cwd, env);
         }
         if(boot.launcher().equals("tbox") || boot.launcher().equals("js")) {
             if(!boot.target().equals("init"))
@@ -50,7 +70,7 @@ public final class HostLauncher {
             }
             Path home=Path.of(System.getProperty("java.home")).toRealPath();
             validateHome(home);
-            return new Prepared(boot,home,boot.launcher(),oneShot);
+            return new Prepared(boot,home,boot.launcher(),oneShot,webPort);
         }
         String entry=boot.launcher();
         if(!entry.matches("[\\p{javaJavaIdentifierStart}][\\p{javaJavaIdentifierPart}.]*"))
@@ -61,7 +81,53 @@ public final class HostLauncher {
         }
         Path home=Path.of(System.getProperty("java.home")).toRealPath();
         validateHome(home);
-        return new Prepared(boot,home,entry);
+        return new Prepared(boot,home,entry,false,webPort);
+    }
+
+    private record WebOptionParse(Integer webPort, List<String> rest) {}
+
+    private static WebOptionParse extractWebOption(List<String> argv) {
+        Integer webPort = null;
+        List<String> rest = new ArrayList<>(argv.size());
+        int i = 0;
+        while (i < argv.size()) {
+            String arg = argv.get(i);
+            if ("--".equals(arg) || "-c".equals(arg) || "--boot".equals(arg) || !arg.startsWith("-")) {
+                rest.addAll(argv.subList(i, argv.size()));
+                break;
+            }
+            if ("--web".equals(arg)) {
+                if (webPort != null) {
+                    throw new KernelException(ErrorCode.CONFIG_ERROR, "Duplicate --web option");
+                }
+                webPort = 0;
+            } else if (arg.startsWith("--web=")) {
+                if (webPort != null) {
+                    throw new KernelException(ErrorCode.CONFIG_ERROR, "Duplicate --web option");
+                }
+                String value = arg.substring("--web=".length());
+                if (value.isEmpty() || !value.chars().allMatch(c -> c >= '0' && c <= '9')) {
+                    throw new KernelException(
+                        ErrorCode.CONFIG_ERROR, "Invalid --web port: " + value);
+                }
+                int parsed;
+                try {
+                    parsed = Integer.parseInt(value);
+                } catch (NumberFormatException ex) {
+                    throw new KernelException(
+                        ErrorCode.CONFIG_ERROR, "Invalid --web port: " + value);
+                }
+                if (parsed < 1 || parsed > 65535) {
+                    throw new KernelException(
+                        ErrorCode.CONFIG_ERROR, "--web port must be between 1 and 65535: " + parsed);
+                }
+                webPort = parsed;
+            } else {
+                rest.add(arg);
+            }
+            i++;
+        }
+        return new WebOptionParse(webPort, rest);
     }
     private static List<String> parseOneShotArgs(List<String> argv) {
         String first = argv.get(0);
@@ -103,9 +169,14 @@ public final class HostLauncher {
                 try(var console=new HostConsole(kernel.terminals(),() -> {var t=kernel.initialTerminal();return t==null?null:t.terminal();},System.in,diagnostics,!prepared.oneShot())) {
                 var plan=prepared.boot();var argv=new ArrayList<String>();
                 argv.add(prepared.entryClass()+":"+plan.target());argv.addAll(plan.arguments());
-                var execution=kernel.startInit(new LaunchRequest("host",argv,plan.cwd(),plan.environment(),List.of(plan.artifact())));
-                console.start();
-                execution.cleanupCompletion().get();
+                var initRequest=new LaunchRequest("host",argv,plan.cwd(),plan.environment(),List.of(plan.artifact()));
+                var execution=kernel.startInit(initRequest);
+                if (prepared.webPort() != null) awaitWebStartup(kernel, execution);
+                try(var web=prepared.webPort()!=null?new WebConsole(kernel,initRequest,prepared.webPort(),diagnostics):null) {
+                    if(web!=null)web.start();
+                    console.start();
+                    execution.cleanupCompletion().get();
+                }
                 var outcome=execution.process().await();
                 var stopped=kernel.requestShutdown(java.time.Duration.ofSeconds(10)).get();
                 if(!stopped.complete())throw new KernelException(ErrorCode.TIMEOUT,"JVK shutdown unconfirmed: "+stopped.unconfirmed());
@@ -116,6 +187,38 @@ public final class HostLauncher {
                 }
             }
         }
+    }
+
+    // PID 1 enters RUNNING before init.js creates the Host VT. Do not even bind the port
+    // until its shell reaches the same readiness barrier used by JVK.createTerminal().
+    private static void awaitWebStartup(JVK kernel, RuntimeProvider.Execution init)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+        while (deadline - System.nanoTime() > 0) {
+            var state = init.process().state();
+            if (state.terminal() || state == ProcessState.STOPPING) {
+                throw new KernelException(ErrorCode.START_FAILED,
+                    "PID 1 ended before Web Console startup: " + state, init.diagnosticCause());
+            }
+            var host = kernel.initialTerminal();
+            if (state == ProcessState.RUNNING && host != null) {
+                var shell = host.execution();
+                var shellState = shell.process().state();
+                if (shellState.terminal() || shellState == ProcessState.STOPPING
+                        || !host.terminal().hostConsole() || kernel.terminals().closing(host.terminal().id())) {
+                    throw new KernelException(ErrorCode.START_FAILED,
+                        "Host terminal unavailable before Web Console startup: " + shellState,
+                        shell.diagnosticCause());
+                }
+                if (shellState == ProcessState.RUNNING) {
+                    var ready = shell.readyCompletion();
+                    if (ready.isDone() && !ready.isCompletedExceptionally()) return;
+                }
+            }
+            Thread.sleep(20L);
+        }
+        throw new KernelException(ErrorCode.TIMEOUT,
+            "Web Console waited 30s for PID 1 and the Host terminal shell to become ready");
     }
 
     private static int terminalLimit() {

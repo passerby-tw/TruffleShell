@@ -72,6 +72,20 @@ tsh> tsh -c 'echo pear | cat'
 
 Explicit paths (`./`, `../`, `/`) also support controlled shebang dispatch for `tsh`, `js`, `python`, and `python3` (for example `#!/usr/bin/env tsh` or `#!/usr/bin/env python3`). Plain `js script.js` stays isolated without `tsh` or filesystem access.
 
+### Web console (optional)
+
+Start the interactive shell with an embedded localhost-only Web Console (disabled by default):
+
+```sh
+java -jar dist/target/truffleshell/truffleshell.jar --web
+java -jar dist/target/truffleshell/truffleshell.jar --web=8080
+```
+
+- Interactive mode only; `--web` selects an ephemeral port and `--web=<port>` accepts `1`–`65535`. Cannot be combined with `--boot`, `-c`, or a script file.
+- Binds strictly to `127.0.0.1` and prints a one-time `http://127.0.0.1:<port>/#token=...` URL (5-minute TTL) to stderr after PID 1 is ready. Uses JDK's built-in `HttpServer`, zero external dependencies, strict `Host`/`Origin` checks, and CSP.
+- Provides a full-screen multi-VT console over one multiplexed SSE stream (up to 8 Web VTs, `Alt+1..9` switching, resize, `Ctrl-C`, basic ANSI/SGR and clear-screen, 256 KiB / 4,096-event ring buffer per VT, and 30 s reconnect grace).
+- `exit` inside a Web VT closes only that VT; `shutdown` stops the whole TruffleShell JVM. Closing the host CLI shuts down all Web VTs and releases the port.
+
 ## Maven profiles
 
 | Profile | Included |
