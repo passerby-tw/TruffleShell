@@ -259,6 +259,46 @@ docker run --rm -it --init \
 
 The container starts `tsh` in `/workspace` as the `truffleshell` user with UID 1000. Mounted files need permissions appropriate for that user. The image is configured for CLI use.
 
+## Integrate with VS Code
+
+TruffleShell works directly as an integrated terminal profile in VS Code (and compatible editors such as VSCodium), letting the editor handle file navigation, Git, search, and IME while TruffleShell runs managed JS, Python, Java, and WebAssembly commands in one JVM.
+
+Add a terminal profile in `settings.json` (replace `/path/to/truffleshell.jar` with the distribution path, keeping `lib/` and `share/` alongside it):
+
+```json
+{
+  "terminal.integrated.profiles.linux": {
+    "TruffleShell": {
+      "path": "java",
+      "args": ["-jar", "/path/to/truffleshell.jar"]
+    }
+  }
+}
+```
+
+Or launch TruffleShell inside Docker with the current workspace bind-mounted at `/workspace` (the container runs as UID 1000):
+
+```json
+{
+  "terminal.integrated.profiles.linux": {
+    "TruffleShell (Docker)": {
+      "path": "docker",
+      "args": [
+        "run", "--rm", "-it", "--init",
+        "--mount", "type=bind,source=${workspaceFolder},target=/workspace",
+        "truffleshell"
+      ]
+    }
+  }
+}
+```
+
+On Linux, add `"--network=host"` before the image name and `"--web=8080"` after it to expose the Web console from the same container.
+
+Use `--web` instead when you want a zero-install browser console with multi-VT terminals and Ace editor tabs.
+
+Type definitions (`tsh.d.ts`) and Debug Adapter Protocol integration (`--dap` / `dap-tool`) are not currently bundled in the distribution.
+
 ## Optional host startup cache
 
 On a host JDK with Leyden support, train the host JVM with representative commands and shut down normally to write its AOT cache. The following commands use the default JAR.

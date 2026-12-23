@@ -73,6 +73,23 @@ tsh> tsh -c 'echo pear | cat'
 
 Explicit paths (`./`, `../`, `/`) also support controlled shebang dispatch for `tsh`, `js`, `python`, and `python3` (for example `#!/usr/bin/env tsh` or `#!/usr/bin/env python3`). Plain `js script.js` stays isolated without `tsh` or filesystem access.
 
+### Integrate with VS Code (optional)
+
+Add TruffleShell as an integrated terminal profile in VS Code (or VSCodium) `settings.json`, keeping `lib/` and `share/` alongside `truffleshell.jar`:
+
+```json
+{
+  "terminal.integrated.profiles.linux": {
+    "TruffleShell": {
+      "path": "java",
+      "args": ["-jar", "/path/to/truffleshell.jar"]
+    }
+  }
+}
+```
+
+See the [full usage reference](docs/usage.md#integrate-with-vs-code) for the Docker terminal profile. Type definitions (`tsh.d.ts`) and Debug Adapter Protocol (`--dap` / `dap-tool`) are not currently bundled.
+
 ### Web console (optional)
 
 The optional `web-xterm` profile packages JLine (`jline-terminal` and `jline-reader`, 3.30.17), `@xterm/xterm` 5.5.0 with `@xterm/addon-fit` 0.10.0, and `ace-builds` 1.45.2 (`src-min-noconflict/`, worker disabled). Online builds download the pinned assets and license files into `~/.m2/repository/truffleshell/web/` and verify their SHA-256 checksums. Offline builds (`-o`) require them to be pre-cached there. See [dist/pom.xml](dist/pom.xml) for the pinned URLs and checksums.
