@@ -296,8 +296,9 @@ final class GuestWindowPeer {
         if(focus!=w) queue.postEvent(new FocusEvent(focus,FocusEvent.FOCUS_LOST,false,null,FocusEvent.Cause.ACTIVATION));
         queue.postEvent(new WindowEvent(w, WindowEvent.WINDOW_LOST_FOCUS)); break;
       case GraphicsWire.KEY_DOWN: case GraphicsWire.KEY_UP:
+        char keyChar = e.text().isEmpty() ? KeyEvent.CHAR_UNDEFINED : e.text().charAt(0);
         queue.postEvent(new KeyEvent(focus, e.type()==GraphicsWire.KEY_DOWN ? KeyEvent.KEY_PRESSED : KeyEvent.KEY_RELEASED,
-            when, e.modifiers(), e.arg1(), KeyEvent.CHAR_UNDEFINED, e.arg2())); break;
+            when, e.modifiers(), e.arg1(), keyChar, e.arg2())); break;
       case GraphicsWire.TEXT_INPUT:
         for (char ch : e.text().toCharArray()) queue.postEvent(new KeyEvent(focus,KeyEvent.KEY_TYPED,when,e.modifiers(),KeyEvent.VK_UNDEFINED,ch)); break;
       case GraphicsWire.IME_TEXT_CHANGED: case GraphicsWire.IME_CARET_CHANGED:

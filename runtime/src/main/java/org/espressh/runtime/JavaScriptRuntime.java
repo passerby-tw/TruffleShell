@@ -820,8 +820,9 @@ final class JavaScriptRuntime implements JvpRuntime {
                 throw new IllegalArgumentException("CONFIG_ERROR: startPipeline expects 1 argument");
               return api.startPipeline(args[0]);
             });
+    boolean[] afterCr = {false};
     members.put("readLine", (ProxyExecutable) args ->
-        readLine(api, io, args.length == 0 ? "" : args[0].asString()));
+        readLine(api, io, afterCr, args.length == 0 ? "" : args[0].asString()));
     members.put(
         "openEditor",
         (ProxyExecutable)
@@ -1076,7 +1077,8 @@ final class JavaScriptRuntime implements JvpRuntime {
     return ProxyArray.fromList(items);
   }
 
-  private static ProxyObject readLine(JvkProcessApi api, ProcessIo io, String prompt) {
+  private static ProxyObject readLine(
+      JvkProcessApi api, ProcessIo io, boolean[] afterCr, String prompt) {
     try {
       var edited = api.readEditedLine(prompt);
       if (edited != null) {
@@ -1090,7 +1092,16 @@ final class JavaScriptRuntime implements JvpRuntime {
       InputStream in = io.in();
       ByteArrayOutputStream buffer = new ByteArrayOutputStream();
       int value;
-      while ((value = in.read()) != -1 && value != '\n' && value != '\r') {
+      while (true) {
+        value = in.read();
+        if (afterCr[0] && value == '\n') {
+          afterCr[0] = false;
+          value = in.read();
+        }
+        afterCr[0] = value == '\r';
+        if (value == -1 || value == '\n' || value == '\r') {
+          break;
+        }
         if (value == 3) {
           return ProxyObject.fromMap(Map.of("eof", false, "interrupted", true, "text", ""));
         }

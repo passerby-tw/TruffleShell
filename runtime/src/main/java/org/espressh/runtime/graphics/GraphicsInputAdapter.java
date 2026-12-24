@@ -67,7 +67,8 @@ final class GraphicsInputAdapter extends KeyAdapter
     Key key = new Key(e.getKeyCode(), e.getKeyLocation());
     releasedOnFocusLoss.remove(key);
     pressed.put(key, Boolean.TRUE);
-    sink.emit(KEY_DOWN, e.getKeyCode(), e.getKeyLocation(), e.getModifiersEx(), "");
+    String keyChar = e.getKeyChar() == KeyEvent.CHAR_UNDEFINED ? "" : String.valueOf(e.getKeyChar());
+    sink.emit(KEY_DOWN, e.getKeyCode(), e.getKeyLocation(), e.getModifiersEx(), keyChar);
   }
 
   @Override
@@ -77,7 +78,8 @@ final class GraphicsInputAdapter extends KeyAdapter
     // A late release after focus loss was already synthesized; do not duplicate it.
     Key key = new Key(e.getKeyCode(), e.getKeyLocation());
     if (pressed.remove(key) == null && releasedOnFocusLoss.remove(key)) return;
-    sink.emit(KEY_UP, e.getKeyCode(), e.getKeyLocation(), e.getModifiersEx(), "");
+    String keyChar = e.getKeyChar() == KeyEvent.CHAR_UNDEFINED ? "" : String.valueOf(e.getKeyChar());
+    sink.emit(KEY_UP, e.getKeyCode(), e.getKeyLocation(), e.getModifiersEx(), keyChar);
   }
 
   @Override

@@ -26,10 +26,11 @@ public final class AwtFactories {
   public static java.awt.im.InputContext inputContext() { return new GuestInputContext(); }
   private static void requireSupportedRuntime() {
     String architecture = System.getProperty("os.arch", "");
+    String version = System.getProperty("java.version", "");
     if (!System.getProperty("os.name", "").equals("Linux")
-        || !System.getProperty("java.version", "").equals("25.0.4.1.1")
+        || !(version.equals("25.0.4.1.1") || version.equals("25.0.5.0.3"))
         || !(architecture.equals("amd64") || architecture.equals("x86_64")))
-      throw new UnsupportedOperationException("AWT_ADAPTER_UNSUPPORTED_RUNTIME: requires Linux x86_64 Guest JDK 25.0.4.1.1; Guest JDK 21 GUI is UNVERIFIED");
+      throw new UnsupportedOperationException("AWT_ADAPTER_UNSUPPORTED_RUNTIME: requires Linux x86_64 Guest JDK 25.0.4.1.1 or 25.0.5.0.3; Guest JDK 21 GUI is UNVERIFIED");
   }
 
   private static UnsupportedOperationException unsupported() {

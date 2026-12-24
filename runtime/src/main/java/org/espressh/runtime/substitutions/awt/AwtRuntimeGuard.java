@@ -8,6 +8,11 @@ import org.graalvm.polyglot.Context;
 
 /** Exact runtime fence for the no-native AWT implementations. */
 final class AwtRuntimeGuard {
+    private static final java.util.Map<String, String> SUPPORTED_ENGINE_TO_GUEST_JDK =
+            java.util.Map.of(
+                    "25.4.4.1.1", "25.0.4.1.1",
+                    "25.5.5.0.3", "25.0.5.0.3");
+
     private AwtRuntimeGuard() {}
 
     static void requireSupported(EspressoContext context) {
@@ -32,13 +37,13 @@ final class AwtRuntimeGuard {
                 + " SAME_ENGINE_VERSION=" + quoted(engineVersion) + " BACKEND=" + quoted(backend)
                 + " NATIVE_ACCESS=" + nativeAccess + " ESPRESSO_LIBS=" + libs;
         trace("AWT_GUARD_OBSERVED " + observed);
-        if (!"25.0.4.1.1".equals(version) || !"Linux".equals(os)
+        String expectedGuest = SUPPORTED_ENGINE_TO_GUEST_JDK.get(engineVersion);
+        if (expectedGuest == null || !expectedGuest.equals(version) || !"Linux".equals(os)
                 || !("amd64".equals(arch) || "x86_64".equals(arch))
-                || !"25.4.4.1.1".equals(engineVersion) || nativeAccess
-                || !"no-native".equals(backend) || !libs) {
+                || nativeAccess || !"no-native".equals(backend) || !libs) {
             throw meta.throwExceptionWithMessage(meta.java_lang_UnsupportedOperationException,
-                    "AWT_ADAPTER_UNSUPPORTED_RUNTIME: requires Linux x86_64 Guest JDK25.0.4.1.1"
-                            + " / same Engine25.4.4.1.1 / native=false / no-native / EspressoLibs; " + observed);
+                    "AWT_ADAPTER_UNSUPPORTED_RUNTIME: requires Linux x86_64 pinned (Engine, Guest JDK) pair"
+                            + " / native=false / no-native / EspressoLibs; " + observed);
         }
     }
 
@@ -55,10 +60,12 @@ final class AwtRuntimeGuard {
         } catch (IllegalStateException unavailable) {
             engineVersion = "UNAVAILABLE:" + unavailable.getClass().getSimpleName();
         }
-        if (!"25.4.4.1.1".equals(engineVersion) || context.getEnv().isNativeAccessAllowed()
+        if (!SUPPORTED_ENGINE_TO_GUEST_JDK.containsKey(engineVersion)
+                || context.getEnv().isNativeAccessAllowed()
                 || !"no-native".equals(context.getLanguage().nativeBackendId())
                 || !context.getLanguage().useEspressoLibs()) {
-            throw new IllegalStateException("Empty awt requires same Engine25.4.4.1.1"
+            throw new IllegalStateException("Empty awt requires pinned Engine "
+                    + SUPPORTED_ENGINE_TO_GUEST_JDK.keySet()
                     + " / native=false / no-native / EspressoLibs; actual Engine=" + engineVersion);
         }
     }
