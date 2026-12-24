@@ -702,6 +702,10 @@ public final class SubstitutionCollector {
         classes.add(componentClass.cast(org.espressh.runtime.substitutions.GuestBufferTransferSubstitution.TRANSFER_FROM));
         classes.add(componentClass.cast(org.espressh.runtime.substitutions.GuestBufferTransferSubstitution.PWRITE));
         classes.add(componentClass.cast(org.espressh.runtime.substitutions.FileRenameSubstitution.RENAME));
+        classes.add(componentClass.cast(org.espressh.runtime.substitutions.FileLastModifiedSubstitution.SET_LAST_MODIFIED_TIME));
+        classes.add(componentClass.cast(org.espressh.runtime.substitutions.FilePosixPermissionsSubstitution.SET_POSIX_FILE_PERMISSIONS));
+        classes.add(componentClass.cast(org.espressh.runtime.substitutions.RandomAccessFileReadSubstitution.READ0));
+        classes.add(componentClass.cast(org.espressh.runtime.substitutions.RandomAccessFileReadSubstitution.GET_FILE_POINTER));
         classes.add(componentClass.cast(org.espressh.runtime.substitutions.FileInputSkipSubstitution.SKIP));
         classes.add(componentClass.cast(org.espressh.runtime.substitutions.ConsoleTtySubstitution.TTY_STATUS));
         return classes;

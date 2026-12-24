@@ -124,16 +124,19 @@ public final class GuestBufferTransferSubstitution extends JavaSubstitution {
                 .invokeDirectStatic(meta.toGuestString("os.name")));
         String arch = meta.toHostString((StaticObject) meta.java_lang_System_getProperty
                 .invokeDirectStatic(meta.toGuestString("os.arch")));
+        String engine = Context.getCurrent().getEngine().getVersion();
+        boolean supportedPair = ("25.4.4.1.1".equals(engine) && "25.0.4.1.1".equals(version))
+                || ("25.5.5.0.3".equals(engine) && "25.0.5.0.3".equals(version));
         if (!"Linux".equals(System.getProperty("os.name"))
-                || !"25.0.4.1.1".equals(version) || !"Linux".equals(os)
+                || !supportedPair || !"Linux".equals(os)
                 || !("amd64".equals(arch) || "x86_64".equals(arch))
-                || !"25.4.4.1.1".equals(Context.getCurrent().getEngine().getVersion())
                 || context.getEnv().isNativeAccessAllowed()
                 || !"no-native".equals(context.getLanguage().nativeBackendId())
                 || !context.getLanguage().useEspressoLibs()) {
             throw meta.throwExceptionWithMessage(meta.java_lang_UnsupportedOperationException,
-                    "NIO_TRANSFER_UNSUPPORTED_RUNTIME: requires Linux x86_64 Guest25.0.4.1.1"
-                    + " / Espresso25.4.4.1.1 / native=false / no-native / EspressoLibs");
+                    "NIO_TRANSFER_UNSUPPORTED_RUNTIME: requires Linux x86_64 pinned (Engine, Guest JDK) pair"
+                    + " / native=false / no-native / EspressoLibs; actual Engine=" + engine
+                    + " Guest=" + version);
         }
         requireDelegate(context, TO_NAME, TO_SIGNATURE);
         requireDelegate(context, FROM_NAME, FROM_SIGNATURE);
