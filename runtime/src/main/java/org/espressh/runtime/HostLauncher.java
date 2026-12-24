@@ -175,7 +175,8 @@ public final class HostLauncher {
                 try(var web=prepared.webPort()!=null?new WebConsole(kernel,initRequest,prepared.webPort(),diagnostics):null) {
                     if(web!=null)web.start();
                     console.start();
-                    execution.cleanupCompletion().get();
+                    java.util.concurrent.CompletableFuture.anyOf(
+                        execution.cleanupCompletion(), kernel.shutdownCompletion()).get();
                 }
                 var outcome=execution.process().await();
                 var stopped=kernel.requestShutdown(java.time.Duration.ofSeconds(10)).get();

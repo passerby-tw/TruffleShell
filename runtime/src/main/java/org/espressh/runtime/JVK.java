@@ -36,6 +36,8 @@ public final class JVK implements AutoCloseable {
           });
   private volatile CompletableFuture<ShutdownCoordinator.Result> stopping;
   private final CompletableFuture<Void> initExit = new CompletableFuture<>();
+  private final CompletableFuture<ShutdownCoordinator.Result> shutdownOutcome =
+      new CompletableFuture<>();
   private final Path bootstrap;
   private final Frontend bootFrontend;
   private boolean initialCreationAttempted;
@@ -662,6 +664,10 @@ public final class JVK implements AutoCloseable {
     }
   }
 
+  CompletableFuture<ShutdownCoordinator.Result> shutdownCompletion() {
+    return shutdownOutcome.copy();
+  }
+
   public CompletableFuture<ShutdownCoordinator.Result> requestShutdown(Duration timeout) {
     if (timeout.isNegative()) {
       throw new IllegalArgumentException("Negative shutdown timeout");
@@ -674,9 +680,19 @@ public final class JVK implements AutoCloseable {
         lifetime.execute(
             () -> {
               try {
-                result.complete(shutdown(timeout));
+                var outcome = shutdown(timeout);
+                if (!outcome.complete()) {
+                  initExit.completeExceptionally(
+                      new KernelException(
+                          ErrorCode.TIMEOUT,
+                          "JVK shutdown unconfirmed: " + outcome.unconfirmed()));
+                }
+                result.complete(outcome);
+                shutdownOutcome.complete(outcome);
               } catch (Throwable failure) {
+                initExit.completeExceptionally(failure);
                 result.completeExceptionally(failure);
+                shutdownOutcome.completeExceptionally(failure);
               }
             });
       }
@@ -754,7 +770,9 @@ public final class JVK implements AutoCloseable {
           .cleanupCompletion()
           .get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
     } catch (TimeoutException | ExecutionException failure) {
-      pending.add(execution.process().pid());
+      long pid = execution.process().pid();
+      pending.add(pid);
+      System.err.println("SHUTDOWN_CLEANUP_UNCONFIRMED: PID " + pid + " " + failure);
     }
   }
 
