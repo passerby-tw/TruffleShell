@@ -209,6 +209,74 @@ Shut down TruffleShell and stop all running programs? [Y/n]
 
 Enter `Y` or press Enter to shut down, or `N` to keep the shell running.
 
+### Aliases
+
+Define shortcuts for single managed invocations with `alias NAME='command ...'`, list them with `alias`, and remove them with `unalias NAME`. Aliases must expand to a single simple command (no pipelines or redirections).
+
+```text
+tsh> alias ll='ls -l'
+tsh> alias
+alias ll='ls -l'
+tsh> unalias ll
+```
+
+## Running Maven inside `tsh`
+
+TruffleShell does not fall back to host `PATH`, and the system `mvn` script is a native shell wrapper. Because managed `java` does not accept arbitrary `-Dkey=value` options, you can launch Maven's `plexus-classworlds` runner through a small Java helper class (`Mvn.java`):
+
+```java
+public class Mvn {
+  public static void main(String[] args) throws Exception {
+    System.setProperty("classworlds.conf", "/usr/share/maven/bin/m2.conf");
+    System.setProperty("maven.home", "/usr/share/maven");
+    System.setProperty("maven.multiModuleProjectDirectory", System.getProperty("user.dir"));
+    System.setProperty("jansi.force", "false");
+    org.codehaus.plexus.classworlds.launcher.Launcher.main(args);
+  }
+}
+```
+
+Compile `Mvn.java` with the same JDK major version as the TruffleShell host JVM, then register an alias inside `tsh`:
+
+```sh
+javac -cp /usr/share/maven/boot/plexus-classworlds-2.x.jar Mvn.java
+```
+
+```text
+tsh> alias mvn='java -cp /path/to/mvn-helper:/usr/share/maven/boot/plexus-classworlds-2.x.jar Mvn'
+tsh> mvn -version
+tsh> mvn -o -B package
+```
+
+Notes:
+
+- Pass `-Xss8m` to the host `java` command when running deep Maven reactors inside Espresso.
+- On Linux x86-64 with GraalVM 25.5.5.0.3 (Guest JDK 25.0.5.0.3), managed `ProcessBuilder` supports the selected guest JDK's `bin/java` and `bin/javac` launchers (for example, `exec-maven-plugin` invocations).
+- File `setLastModified`, `Files.setPosixFilePermissions`, `File.renameTo`, and `RandomAccessFile.read0()` / `getFilePointer()` are supported on that pinned runtime. Reading full POSIX attribute views (such as `maven-jar-plugin:2.4` in `jvk-api`) still throws `UnsupportedOperationException`; use `maven-jar-plugin:3.4.2` or newer when building inside `tsh`.
+
+## AWTerm (desktop terminal)
+
+[AWTerm](https://github.com/passerby-tw/awterm) is an optional Swing/JediTerm desktop frontend that attaches to TruffleShell's Virtual Terminal Service (VTS) over the same guest JVM without a host PTY or native shell.
+
+Build `awterm.jar` (either on the host or inside `tsh` using the Maven helper above):
+
+```sh
+git clone https://github.com/passerby-tw/awterm.git
+cd awterm
+mvn clean package
+```
+
+Launch it from an interactive `tsh>` prompt in a desktop session with a graphical display (`DISPLAY` set):
+
+```text
+tsh> java -jar /path/to/awterm/target/awterm.jar
+```
+
+Notes:
+
+- Linux x86-64 only, with pinned `(Espresso engine, Guest JDK)` pairs: `(25.4.4.1.1, 25.0.4.1.1)` and `(25.5.5.0.3, 25.0.5.0.3)`. Running without a display throws `HeadlessException`.
+- Ctrl-C forwards `0x03` to AWTerm's own VTS endpoint interrupt; closing the last frontend prompts `(S)hutdown / (C)ontinue` before stopping TruffleShell.
+
 ## Web console and Ace editor
 
 Build with `-Pall,web-xterm` (or `-Pjs,web-xterm` without Java, Python, or WebAssembly) and pass `--web` or `--web=<port>` in interactive mode:
