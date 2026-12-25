@@ -22,14 +22,13 @@ final class ManagedProcessCommand {
         try {
             requireSupported(runtime);
             List<String> command = strings(value.getMember("command"));
-            if (command.size() < 2) throw new IOException("Expected java and an application entry");
+            if (command.isEmpty()) throw new IOException("Expected java or javac launcher");
             String executable = command.get(0);
-            if (!executable.equals("java")) {
-                Path selected = runtime.javaHome().resolve("bin/java").toRealPath();
-                Path requested = caller.cwd().resolve(executable);
-                if (!requested.isAbsolute() || !requested.toRealPath().equals(selected))
-                    throw new IOException("Only the selected Guest Java launcher is supported");
-            }
+            boolean isJavac = isLauncher(executable, "javac", caller.cwd(), runtime);
+            boolean isJava = !isJavac && isLauncher(executable, "java", caller.cwd(), runtime);
+            if (!isJava && !isJavac)
+                throw new IOException("Only the selected Guest Java launcher is supported");
+            if (isJava && command.size() < 2) throw new IOException("Expected java and an application entry");
             Value directory = value.getMember("directory");
             Path cwd = directory == null || directory.isNull() ? caller.cwd()
                     : caller.cwd().resolve(directory.asString()).normalize();
@@ -49,6 +48,12 @@ final class ManagedProcessCommand {
                             || entry.indexOf('\0') >= 0 || environment.put(name, entry) != null)
                         throw new IOException("Invalid or duplicate environment entry");
                 }
+            }
+            if (isJavac) {
+                var toolWords = new ArrayList<String>(command.size());
+                toolWords.add("javac");
+                toolWords.addAll(command.subList(1, command.size()));
+                return new LaunchRequest(runtime.id(), List.copyOf(toolWords), cwd, environment, List.of(cwd));
             }
             List<String> words = List.copyOf(command.subList(1, command.size()));
             int index = 0;
@@ -84,6 +89,14 @@ final class ManagedProcessCommand {
             result.add(item.asString());
         }
         return result;
+    }
+
+    private static boolean isLauncher(String executable, String name, Path callerCwd, RuntimeProfile runtime)
+            throws IOException {
+        if (executable.equals(name)) return true;
+        Path selected = runtime.javaHome().resolve("bin/" + name).toRealPath();
+        Path requested = callerCwd.resolve(executable);
+        return requested.isAbsolute() && Files.exists(requested) && requested.toRealPath().equals(selected);
     }
 
     private static void requireSupported(RuntimeProfile runtime) throws IOException {
