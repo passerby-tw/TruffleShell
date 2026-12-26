@@ -50,6 +50,7 @@ final class EspressoEngineFactory {
             org.espressh.runtime.substitutions.RandomAccessFileReadSubstitution.WRITE_BYTES0,
             org.espressh.runtime.substitutions.FileInputSkipSubstitution.SKIP,
             org.espressh.runtime.substitutions.FileInputRegularSubstitution.IS_REGULAR_FILE,
+            org.espressh.runtime.substitutions.FileInputOpenSubstitution.OPEN0,
             org.espressh.runtime.substitutions.FileChannelForceSubstitution.FORCE0,
             org.espressh.runtime.substitutions.FileSetReadOnlySubstitution.SET_READ_ONLY,
             org.espressh.runtime.substitutions.PosixFileAttributeViewSubstitution.GET_VIEW,

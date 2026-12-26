@@ -711,6 +711,7 @@ public final class SubstitutionCollector {
         classes.add(componentClass.cast(org.espressh.runtime.substitutions.RandomAccessFileReadSubstitution.WRITE_BYTES0));
         classes.add(componentClass.cast(org.espressh.runtime.substitutions.FileInputSkipSubstitution.SKIP));
         classes.add(componentClass.cast(org.espressh.runtime.substitutions.FileInputRegularSubstitution.IS_REGULAR_FILE));
+        classes.add(componentClass.cast(org.espressh.runtime.substitutions.FileInputOpenSubstitution.OPEN0));
         classes.add(componentClass.cast(org.espressh.runtime.substitutions.FileChannelForceSubstitution.FORCE0));
         classes.add(componentClass.cast(org.espressh.runtime.substitutions.FileSetReadOnlySubstitution.SET_READ_ONLY));
         classes.add(componentClass.cast(org.espressh.runtime.substitutions.PosixFileAttributeViewSubstitution.GET_VIEW));

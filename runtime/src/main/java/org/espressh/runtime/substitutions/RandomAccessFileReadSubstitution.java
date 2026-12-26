@@ -3,6 +3,8 @@ package org.espressh.runtime.substitutions;
 import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
 import com.oracle.truffle.espresso.io.Checks;
 import com.oracle.truffle.espresso.io.FDAccess;
+import com.oracle.truffle.espresso.io.Throw;
+import com.oracle.truffle.espresso.io.TruffleIO;
 import com.oracle.truffle.espresso.runtime.EspressoContext;
 import com.oracle.truffle.espresso.runtime.staticobject.StaticObject;
 import com.oracle.truffle.espresso.substitutions.JavaSubstitution;
@@ -64,7 +66,7 @@ public final class RandomAccessFileReadSubstitution extends JavaSubstitution {
             }
             case WRITE0 -> {
                 byte[] buffer = new byte[]{(byte) ((Integer) args[1]).intValue()};
-                io.writeBytes(self, fdAccess, buffer, 0, 1);
+                writeAll(io, self, fdAccess, buffer, 0, 1, context);
                 yield StaticObject.NULL;
             }
             case WRITE_BYTES0 -> {
@@ -72,10 +74,35 @@ public final class RandomAccessFileReadSubstitution extends JavaSubstitution {
                 byte[] buffer = guestBytes.unwrap(context.getLanguage());
                 int offset = (Integer) args[2];
                 int length = (Integer) args[3];
-                io.writeBytes(self, fdAccess, buffer, offset, length);
+                writeAll(io, self, fdAccess, buffer, offset, length, context);
                 yield StaticObject.NULL;
             }
         };
+    }
+
+    private static void writeAll(
+            TruffleIO io,
+            StaticObject self,
+            FDAccess fdAccess,
+            byte[] buffer,
+            int offset,
+            int length,
+            EspressoContext context) {
+        if (offset < 0 || length < 0 || offset > buffer.length - length) {
+            throw context.getMeta().throwExceptionWithMessage(
+                    context.getMeta().java_lang_IndexOutOfBoundsException,
+                    "offset=" + offset + ", length=" + length + ", arrayLength=" + buffer.length);
+        }
+        int remaining = length;
+        int pos = offset;
+        while (remaining > 0) {
+            int written = io.writeBytes(self, fdAccess, buffer, pos, remaining);
+            if (written <= 0) {
+                throw Throw.throwIOException("Short write: " + (length - remaining) + " of " + length, context);
+            }
+            pos += written;
+            remaining -= written;
+        }
     }
 
     private void requireRuntime(EspressoContext context) {

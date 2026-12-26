@@ -19,7 +19,6 @@ import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.GroupPrincipal;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.UserPrincipal;
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 import org.graalvm.polyglot.Context;
@@ -58,31 +57,13 @@ public final class PosixFileAttributeViewSubstitution extends JavaSubstitution {
             true, LanguageFilter.AlwaysValid.INSTANCE, (byte) 0, null,
             () -> new PosixFileAttributeViewSubstitution(Mode.READ_ATTRS));
 
-    public static final Factory VIEW_READ_ATTRS0 = new Factory(
-            "readAttributes0", "Lorg/espressh/bootstrap/fs/PosixFileAttributeViewImpl;",
-            "Ljava/nio/file/attribute/PosixFileAttributes;",
-            new String[]{"Ljava/nio/file/Path;", "Z"}, false,
-            LanguageFilter.AlwaysValid.INSTANCE, (byte) 0, null,
-            () -> new PosixFileAttributeViewSubstitution(Mode.VIEW_READ_ATTRS0));
-
-    public static final Factory VIEW_SET_PERMS0 = new Factory(
-            "setPermissions0", "Lorg/espressh/bootstrap/fs/PosixFileAttributeViewImpl;", "V",
-            new String[]{"Ljava/nio/file/Path;", "Z", "Ljava/util/Set;"}, false,
-            LanguageFilter.AlwaysValid.INSTANCE, (byte) 0, null,
-            () -> new PosixFileAttributeViewSubstitution(Mode.VIEW_SET_PERMS0));
-
-    private enum Mode { GET_VIEW, READ_ATTRS, VIEW_READ_ATTRS0, VIEW_SET_PERMS0 }
+    private enum Mode { GET_VIEW, READ_ATTRS }
 
     private final Mode mode;
     private volatile EspressoContext verifiedContext;
 
     private PosixFileAttributeViewSubstitution(Mode mode) {
-        super(switch (mode) {
-            case GET_VIEW -> GET_VIEW;
-            case READ_ATTRS -> READ_ATTRS;
-            case VIEW_READ_ATTRS0 -> VIEW_READ_ATTRS0;
-            case VIEW_SET_PERMS0 -> VIEW_SET_PERMS0;
-        });
+        super(mode == Mode.GET_VIEW ? GET_VIEW : READ_ATTRS);
         this.mode = mode;
     }
 
@@ -103,13 +84,6 @@ public final class PosixFileAttributeViewSubstitution extends JavaSubstitution {
                     (StaticObject) args[3], context, meta, io);
             case READ_ATTRS -> readAttrs((StaticObject) args[1], (StaticObject) args[2],
                     (StaticObject) args[3], context, meta, io);
-            case VIEW_READ_ATTRS0 -> viewReadAttrs((StaticObject) args[0], (Boolean) args[1],
-                    context, meta, io);
-            case VIEW_SET_PERMS0 -> {
-                viewSetPerms((StaticObject) args[0], (Boolean) args[1], (StaticObject) args[2],
-                        context, meta, io);
-                yield StaticObject.NULL;
-            }
         };
     }
 
@@ -135,7 +109,8 @@ public final class PosixFileAttributeViewSubstitution extends JavaSubstitution {
             StaticObject trufflePath = toTrufflePath(path, context, meta);
             return newPosixView(trufflePath, followLinks, context, meta);
         }
-        throw Throw.throwUnsupported("view " + typeName, context);
+        // Per FileSystemProvider.getFileAttributeView, unsupported views return null.
+        return StaticObject.NULL;
     }
 
     private static StaticObject readAttrs(
@@ -227,24 +202,6 @@ public final class PosixFileAttributeViewSubstitution extends JavaSubstitution {
         }
     }
 
-    private static void viewSetPerms(
-            StaticObject path, boolean followLinks, StaticObject guestPerms,
-            EspressoContext context, Meta meta, TruffleIO io) {
-        StaticObject trufflePath = toTrufflePath(path, context, meta);
-        TruffleFile file = (TruffleFile) io.sun_nio_fs_TrufflePath_0file.getHiddenObject(trufflePath);
-        LinkOption[] opts = followLinks ? new LinkOption[0] : new LinkOption[]{LinkOption.NOFOLLOW_LINKS};
-        Set<PosixFilePermission> hostPerms = toHostPermissions(guestPerms, context, meta);
-        try {
-            file.setPosixPermissions(hostPerms, opts);
-        } catch (IOException e) {
-            throw Throw.throwIOException(e, context);
-        } catch (SecurityException e) {
-            throw Throw.throwSecurityException(e, context);
-        } catch (UnsupportedOperationException e) {
-            throw Throw.throwUnsupported(e.getMessage(), context);
-        }
-    }
-
     private static StaticObject toTrufflePath(StaticObject path, EspressoContext context, Meta meta) {
         ObjectKlass tpKlass = context.getTruffleIO().sun_nio_fs_TrufflePath;
         Method toTruffle = tpKlass.lookupDeclaredMethod(
@@ -296,34 +253,6 @@ public final class PosixFileAttributeViewSubstitution extends JavaSubstitution {
             }
         }
         return set;
-    }
-
-    private static Set<PosixFilePermission> toHostPermissions(
-            StaticObject guestPerms, EspressoContext context, Meta meta) {
-        Checks.nullCheck(guestPerms, context);
-        ObjectKlass setKlass = loadBootKlass("java.util.Set", context, meta);
-        Method iteratorMethod = setKlass.lookupMethod(
-                meta.getNames().getOrCreate("iterator"),
-                context.getSignatures().lookupValidSignature("()Ljava/util/Iterator;"));
-        ObjectKlass iterKlass = loadBootKlass("java.util.Iterator", context, meta);
-        Method hasNext = iterKlass.lookupMethod(
-                meta.getNames().getOrCreate("hasNext"),
-                context.getSignatures().lookupValidSignature("()Z"));
-        Method next = iterKlass.lookupMethod(
-                meta.getNames().getOrCreate("next"),
-                context.getSignatures().lookupValidSignature("()Ljava/lang/Object;"));
-        ObjectKlass permKlass = loadBootKlass("java.nio.file.attribute.PosixFilePermission", context, meta);
-        Method nameMethod = permKlass.lookupMethod(
-                meta.getNames().getOrCreate("name"),
-                context.getSignatures().lookupValidSignature("()Ljava/lang/String;"));
-        EnumSet<PosixFilePermission> result = EnumSet.noneOf(PosixFilePermission.class);
-        StaticObject it = (StaticObject) iteratorMethod.invokeDirectInterface(guestPerms);
-        while ((Boolean) hasNext.invokeDirectInterface(it)) {
-            StaticObject elem = Checks.nullCheck((StaticObject) next.invokeDirectInterface(it), context);
-            String permName = meta.toHostString((StaticObject) nameMethod.invokeDirectVirtual(elem));
-            result.add(PosixFilePermission.valueOf(permName));
-        }
-        return result;
     }
 
     private void requireRuntime(EspressoContext context) {

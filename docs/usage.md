@@ -268,11 +268,12 @@ Download the standalone `org.eclipse.jgit.pgm` executable archive (tested with `
 tsh> alias jgit='java -jar /path/to/jgit.jar'
 tsh> jgit version
 tsh> jgit clone file:///path/to/repo /path/to/dest
+tsh> jgit clone https://github.com/passerby-tw/awterm.git
 ```
 
 Notes:
 
-- Verified with `version` and local `file://` `clone` (object transfer, `pack` `force`, read-only packfile protection, ref update, and working-tree checkout). HTTPS `clone` has not yet been tested.
+- Verified with `version`, local `file://` `clone`, and HTTPS `clone` from GitHub (object transfer, delta resolution, `pack` `force`, read-only packfile protection, ref update, and working-tree checkout).
 - JGit logs an expected warning when it attempts to run `/usr/bin/git` (`Only the selected Guest Java launcher is supported`); this does not block pure-Java operations.
 - Requires the pinned Linux x86-64 runtime for the EspressoLibs file, channel, and POSIX attribute substitutions listed above.
 
