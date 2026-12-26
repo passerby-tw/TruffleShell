@@ -704,9 +704,17 @@ public final class SubstitutionCollector {
         classes.add(componentClass.cast(org.espressh.runtime.substitutions.FileRenameSubstitution.RENAME));
         classes.add(componentClass.cast(org.espressh.runtime.substitutions.FileLastModifiedSubstitution.SET_LAST_MODIFIED_TIME));
         classes.add(componentClass.cast(org.espressh.runtime.substitutions.FilePosixPermissionsSubstitution.SET_POSIX_FILE_PERMISSIONS));
+        classes.add(componentClass.cast(org.espressh.runtime.substitutions.FilePosixPermissionsSubstitution.GET_POSIX_FILE_PERMISSIONS));
         classes.add(componentClass.cast(org.espressh.runtime.substitutions.RandomAccessFileReadSubstitution.READ0));
         classes.add(componentClass.cast(org.espressh.runtime.substitutions.RandomAccessFileReadSubstitution.GET_FILE_POINTER));
+        classes.add(componentClass.cast(org.espressh.runtime.substitutions.RandomAccessFileReadSubstitution.WRITE0));
+        classes.add(componentClass.cast(org.espressh.runtime.substitutions.RandomAccessFileReadSubstitution.WRITE_BYTES0));
         classes.add(componentClass.cast(org.espressh.runtime.substitutions.FileInputSkipSubstitution.SKIP));
+        classes.add(componentClass.cast(org.espressh.runtime.substitutions.FileInputRegularSubstitution.IS_REGULAR_FILE));
+        classes.add(componentClass.cast(org.espressh.runtime.substitutions.FileChannelForceSubstitution.FORCE0));
+        classes.add(componentClass.cast(org.espressh.runtime.substitutions.FileSetReadOnlySubstitution.SET_READ_ONLY));
+        classes.add(componentClass.cast(org.espressh.runtime.substitutions.PosixFileAttributeViewSubstitution.GET_VIEW));
+        classes.add(componentClass.cast(org.espressh.runtime.substitutions.PosixFileAttributeViewSubstitution.READ_ATTRS));
         classes.add(componentClass.cast(org.espressh.runtime.substitutions.ConsoleTtySubstitution.TTY_STATUS));
         return classes;
     }

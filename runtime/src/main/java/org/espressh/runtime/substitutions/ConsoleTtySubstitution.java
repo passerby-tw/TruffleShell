@@ -32,16 +32,19 @@ public final class ConsoleTtySubstitution extends JavaSubstitution {
         String version = property(context, "java.version");
         String os = property(context, "os.name");
         String arch = property(context, "os.arch");
+        String engine = Context.getCurrent().getEngine().getVersion();
+        boolean supportedPair = ("25.4.4.1.1".equals(engine) && "25.0.4.1.1".equals(version))
+                || ("25.5.5.0.3".equals(engine) && "25.0.5.0.3".equals(version));
         if (!"Linux".equals(System.getProperty("os.name")) || !"Linux".equals(os)
                 || !("amd64".equals(arch) || "x86_64".equals(arch))
-                || !"25.0.4.1.1".equals(version)
-                || !"25.4.4.1.1".equals(Context.getCurrent().getEngine().getVersion())
+                || !supportedPair
                 || context.getEnv().isNativeAccessAllowed()
                 || !"no-native".equals(context.getLanguage().nativeBackendId())
                 || !context.getLanguage().useEspressoLibs()) {
             throw meta.throwExceptionWithMessage(meta.java_lang_UnsupportedOperationException,
-                    "CONSOLE_TTY_UNSUPPORTED_RUNTIME: requires Linux x86_64 Guest25.0.4.1.1"
-                    + " / Espresso25.4.4.1.1 / native=false / no-native / EspressoLibs");
+                    "CONSOLE_TTY_UNSUPPORTED_RUNTIME: requires Linux x86_64 pinned (Engine, Guest JDK) pair"
+                    + " / native=false / no-native / EspressoLibs; actual Engine=" + engine
+                    + " Guest=" + version);
         }
         verifiedContext = context;
     }

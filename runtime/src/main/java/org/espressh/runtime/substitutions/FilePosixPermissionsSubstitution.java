@@ -13,40 +13,72 @@ import com.oracle.truffle.espresso.runtime.staticobject.StaticObject;
 import com.oracle.truffle.espresso.substitutions.JavaSubstitution;
 import com.oracle.truffle.espresso.substitutions.LanguageFilter;
 import java.io.IOException;
+import java.nio.file.LinkOption;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.EnumSet;
 import java.util.Set;
 import org.graalvm.polyglot.Context;
 
 /**
- * Isolated POSIX write convenience substitution for Guest Files.setPosixFilePermissions.
- * Only handles the current Context's default TrufflePath; other providers run the original
- * Files.getFileAttributeView -> setPermissions flow without re-entering this substitution.
+ * Isolated POSIX convenience substitutions for Guest Files.setPosixFilePermissions and
+ * Files.getPosixFilePermissions. Only handles the current Context's default TrufflePath;
+ * other providers run the original Files flows without re-entering these substitutions.
  */
 public final class FilePosixPermissionsSubstitution extends JavaSubstitution {
     public static final Factory SET_POSIX_FILE_PERMISSIONS = new Factory(
             "setPosixFilePermissions", "Ljava/nio/file/Files;", "Ljava/nio/file/Path;",
             new String[]{"Ljava/nio/file/Path;", "Ljava/util/Set;"}, false,
             LanguageFilter.AlwaysValid.INSTANCE, (byte) 0, null,
-            FilePosixPermissionsSubstitution::new);
+            () -> new FilePosixPermissionsSubstitution(Mode.SET));
+    public static final Factory GET_POSIX_FILE_PERMISSIONS = new Factory(
+            "getPosixFilePermissions", "Ljava/nio/file/Files;", "Ljava/util/Set;",
+            new String[]{"Ljava/nio/file/Path;", "[Ljava/nio/file/LinkOption;"}, false,
+            LanguageFilter.AlwaysValid.INSTANCE, (byte) 0, null,
+            () -> new FilePosixPermissionsSubstitution(Mode.GET));
 
+    private enum Mode { SET, GET }
+
+    private final Mode mode;
     private volatile EspressoContext verifiedContext;
     private volatile boolean verifiedRuntime;
 
-    public FilePosixPermissionsSubstitution() { super(SET_POSIX_FILE_PERMISSIONS); }
+    private FilePosixPermissionsSubstitution(Mode mode) {
+        super(mode == Mode.SET ? SET_POSIX_FILE_PERMISSIONS : GET_POSIX_FILE_PERMISSIONS);
+        this.mode = mode;
+    }
 
-    @Override public JavaSubstitution split() { return new FilePosixPermissionsSubstitution(); }
+    @Override public JavaSubstitution split() { return new FilePosixPermissionsSubstitution(mode); }
 
     @Override @TruffleBoundary public Object invoke(Object[] args) {
         var context = EspressoContext.get(null);
         var meta = context.getMeta();
         var io = context.getTruffleIO();
         var path = (StaticObject) args[0];
-        var perms = (StaticObject) args[1];
 
+        if (mode == Mode.GET) {
+            var options = (StaticObject) args[1];
+            if (!isSupportedRuntime(context) || StaticObject.isNull(path)
+                    || !isDefaultTrufflePath(path, context, io, meta)) {
+                return invokeOriginalGetFlow(path, options, context, meta);
+            }
+            Checks.nullCheck(options, context);
+            LinkOption[] hostOptions = toHostLinkOptions(options, context, meta);
+            var file = (TruffleFile) io.sun_nio_fs_TrufflePath_0file.getHiddenObject(path);
+            try {
+                return toGuestPermissions(file.getPosixPermissions(hostOptions), context, meta);
+            } catch (IOException failure) {
+                throw Throw.throwIOException(failure, context);
+            } catch (SecurityException denied) {
+                throw Throw.throwSecurityException(denied, context);
+            } catch (UnsupportedOperationException unsupported) {
+                throw Throw.throwUnsupported(unsupported.getMessage(), context);
+            }
+        }
+
+        var perms = (StaticObject) args[1];
         if (!isSupportedRuntime(context) || StaticObject.isNull(path)
                 || !isDefaultTrufflePath(path, context, io, meta)) {
-            return invokeOriginalFlow(path, perms, context, meta);
+            return invokeOriginalSetFlow(path, perms, context, meta);
         }
 
         Checks.nullCheck(perms, context);
@@ -64,7 +96,7 @@ public final class FilePosixPermissionsSubstitution extends JavaSubstitution {
         }
     }
 
-    private static StaticObject invokeOriginalFlow(
+    private static StaticObject invokeOriginalSetFlow(
             StaticObject path, StaticObject perms, EspressoContext context, Meta meta) {
         ObjectKlass filesKlass = (ObjectKlass) meta.loadKlassOrFail(
                 meta.getTypes().fromClassGetName("java.nio.file.Files"),
@@ -91,6 +123,78 @@ public final class FilePosixPermissionsSubstitution extends JavaSubstitution {
                 context.getSignatures().lookupValidSignature("(Ljava/util/Set;)V"));
         setPerms.invokeDirectInterface(view, perms);
         return path;
+    }
+
+    private static StaticObject invokeOriginalGetFlow(
+            StaticObject path, StaticObject options, EspressoContext context, Meta meta) {
+        ObjectKlass filesKlass = (ObjectKlass) meta.loadKlassOrFail(
+                meta.getTypes().fromClassGetName("java.nio.file.Files"),
+                StaticObject.NULL, StaticObject.NULL);
+        ObjectKlass posixAttrsKlass = (ObjectKlass) meta.loadKlassOrFail(
+                meta.getTypes().fromClassGetName("java.nio.file.attribute.PosixFileAttributes"),
+                StaticObject.NULL, StaticObject.NULL);
+
+        Method readAttrs = filesKlass.lookupDeclaredMethod(
+                meta.getNames().getOrCreate("readAttributes"),
+                context.getSignatures().lookupValidSignature(
+                        "(Ljava/nio/file/Path;Ljava/lang/Class;[Ljava/nio/file/LinkOption;)Ljava/nio/file/attribute/BasicFileAttributes;"));
+        StaticObject attrs = (StaticObject) readAttrs.invokeDirectStatic(
+                path, posixAttrsKlass.mirror(), options);
+        Method permissions = posixAttrsKlass.lookupMethod(
+                meta.getNames().getOrCreate("permissions"),
+                context.getSignatures().lookupValidSignature("()Ljava/util/Set;"));
+        return (StaticObject) permissions.invokeDirectInterface(attrs);
+    }
+
+    private static LinkOption[] toHostLinkOptions(
+            StaticObject guestOptions, EspressoContext context, Meta meta) {
+        int len = guestOptions.length(context.getLanguage());
+        if (len == 0) return new LinkOption[0];
+        ObjectKlass linkOptionKlass = (ObjectKlass) meta.loadKlassOrFail(
+                meta.getTypes().fromClassGetName("java.nio.file.LinkOption"),
+                StaticObject.NULL, StaticObject.NULL);
+        Method nameMethod = linkOptionKlass.lookupMethod(
+                meta.getNames().getOrCreate("name"),
+                context.getSignatures().lookupValidSignature("()Ljava/lang/String;"));
+        LinkOption[] result = new LinkOption[len];
+        for (int i = 0; i < len; i++) {
+            StaticObject opt = guestOptions.get(context.getLanguage(), i);
+            Checks.nullCheck(opt, context);
+            String name = meta.toHostString((StaticObject) nameMethod.invokeDirectVirtual(opt));
+            result[i] = LinkOption.valueOf(name);
+        }
+        return result;
+    }
+
+    private static StaticObject toGuestPermissions(
+            Set<PosixFilePermission> hostPermissions, EspressoContext context, Meta meta) {
+        ObjectKlass enumSetKlass = (ObjectKlass) meta.loadKlassOrFail(
+                meta.getTypes().fromClassGetName("java.util.EnumSet"),
+                StaticObject.NULL, StaticObject.NULL);
+        ObjectKlass permKlass = (ObjectKlass) meta.loadKlassOrFail(
+                meta.getTypes().fromClassGetName("java.nio.file.attribute.PosixFilePermission"),
+                StaticObject.NULL, StaticObject.NULL);
+        ObjectKlass setKlass = (ObjectKlass) meta.loadKlassOrFail(
+                meta.getTypes().fromClassGetName("java.util.Set"),
+                StaticObject.NULL, StaticObject.NULL);
+        Method noneOf = enumSetKlass.lookupDeclaredMethod(
+                meta.getNames().getOrCreate("noneOf"),
+                context.getSignatures().lookupValidSignature("(Ljava/lang/Class;)Ljava/util/EnumSet;"));
+        Method valueOf = permKlass.lookupDeclaredMethod(
+                meta.getNames().getOrCreate("valueOf"),
+                context.getSignatures().lookupValidSignature(
+                        "(Ljava/lang/String;)Ljava/nio/file/attribute/PosixFilePermission;"));
+        Method add = setKlass.lookupMethod(
+                meta.getNames().getOrCreate("add"),
+                context.getSignatures().lookupValidSignature("(Ljava/lang/Object;)Z"));
+
+        StaticObject guestSet = (StaticObject) noneOf.invokeDirectStatic(permKlass.mirror());
+        for (PosixFilePermission perm : hostPermissions) {
+            StaticObject guestPerm = (StaticObject) valueOf.invokeDirectStatic(
+                    meta.toGuestString(perm.name()));
+            add.invokeDirectInterface(guestSet, guestPerm);
+        }
+        return guestSet;
     }
 
     private static boolean isDefaultTrufflePath(

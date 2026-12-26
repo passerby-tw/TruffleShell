@@ -220,7 +220,11 @@ alias ll='ls -l'
 tsh> unalias ll
 ```
 
-## Running Maven inside `tsh`
+## Example Java applications
+
+Existing Java applications can run inside `tsh>` without source changes or a JVK dependency. The examples below were exercised on Linux x86-64 with GraalVM Community 25.5.5.0.3 (Guest JDK 25.0.5.0.3) in EspressoLibs no-native mode.
+
+### Maven
 
 TruffleShell does not fall back to host `PATH`, and the system `mvn` script is a native shell wrapper. Because managed `java` does not accept arbitrary `-Dkey=value` options, you can launch Maven's `plexus-classworlds` runner through a small Java helper class (`Mvn.java`):
 
@@ -252,9 +256,27 @@ Notes:
 
 - Pass `-Xss8m` to the host `java` command when running deep Maven reactors inside Espresso.
 - On Linux x86-64 with GraalVM 25.5.5.0.3 (Guest JDK 25.0.5.0.3), managed `ProcessBuilder` supports the selected guest JDK's `bin/java` and `bin/javac` launchers (for example, `exec-maven-plugin` invocations).
-- File `setLastModified`, `Files.setPosixFilePermissions`, `File.renameTo`, and `RandomAccessFile.read0()` / `getFilePointer()` are supported on that pinned runtime. Reading full POSIX attribute views (such as `maven-jar-plugin:2.4` in `jvk-api`) still throws `UnsupportedOperationException`; use `maven-jar-plugin:3.4.2` or newer when building inside `tsh`.
+- File `setLastModified`, `setReadOnly`, `renameTo`, `Files.getPosixFilePermissions` / `setPosixFilePermissions`, `PosixFileAttributeView` / `PosixFileAttributes` (via `TruffleFile`), `FileChannel.force`, and `RandomAccessFile` read/write/position operations are supported on the pinned Linux x86-64 runtime. Older plugins such as `maven-jar-plugin:2.4` should still be verified or upgraded to `3.4.2` or newer.
 
-## AWTerm (desktop terminal)
+### Eclipse JGit
+
+[Eclipse JGit](https://www.eclipse.org/jgit/) provides a pure-Java Git CLI (`org.eclipse.jgit.pgm`) that runs inside `tsh>` without invoking host `/usr/bin/git`.
+
+Download the standalone `org.eclipse.jgit.pgm` executable archive (tested with `7.8.1.202611041320-r`) and save it with a `.jar` extension so the managed `java -jar` launcher accepts it. Do **not** strip the shell preamble from the downloaded `.sh` archive—its ZIP central directory offsets are relative to byte 0.
+
+```text
+tsh> alias jgit='java -jar /path/to/jgit.jar'
+tsh> jgit version
+tsh> jgit clone file:///path/to/repo /path/to/dest
+```
+
+Notes:
+
+- Verified with `version` and local `file://` `clone` (object transfer, `pack` `force`, read-only packfile protection, ref update, and working-tree checkout). HTTPS `clone` has not yet been tested.
+- JGit logs an expected warning when it attempts to run `/usr/bin/git` (`Only the selected Guest Java launcher is supported`); this does not block pure-Java operations.
+- Requires the pinned Linux x86-64 runtime for the EspressoLibs file, channel, and POSIX attribute substitutions listed above.
+
+### AWTerm (desktop terminal)
 
 [AWTerm](https://github.com/passerby-tw/awterm) is an optional Swing/JediTerm desktop frontend that attaches to TruffleShell's Virtual Terminal Service (VTS) over the same guest JVM without a host PTY or native shell.
 

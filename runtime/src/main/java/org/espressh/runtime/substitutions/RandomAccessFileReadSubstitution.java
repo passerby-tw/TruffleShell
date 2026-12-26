@@ -1,6 +1,7 @@
 package org.espressh.runtime.substitutions;
 
 import com.oracle.truffle.api.CompilerDirectives.TruffleBoundary;
+import com.oracle.truffle.espresso.io.Checks;
 import com.oracle.truffle.espresso.io.FDAccess;
 import com.oracle.truffle.espresso.runtime.EspressoContext;
 import com.oracle.truffle.espresso.runtime.staticobject.StaticObject;
@@ -8,7 +9,7 @@ import com.oracle.truffle.espresso.substitutions.JavaSubstitution;
 import com.oracle.truffle.espresso.substitutions.LanguageFilter;
 import org.graalvm.polyglot.Context;
 
-/** RandomAccessFile.read0()I and getFilePointer()J through Espresso's existing TruffleIO. */
+/** RandomAccessFile read0/getFilePointer/write0/writeBytes0 through Espresso's TruffleIO. */
 public final class RandomAccessFileReadSubstitution extends JavaSubstitution {
     public static final Factory READ0 = new Factory(
             "read0", "Ljava/io/RandomAccessFile;", "I",
@@ -20,14 +21,29 @@ public final class RandomAccessFileReadSubstitution extends JavaSubstitution {
             new String[]{}, true,
             LanguageFilter.AlwaysValid.INSTANCE, (byte) 0, null,
             () -> new RandomAccessFileReadSubstitution(Mode.GET_FILE_POINTER));
+    public static final Factory WRITE0 = new Factory(
+            "write0", "Ljava/io/RandomAccessFile;", "V",
+            new String[]{"Ljava/io/RandomAccessFile;", "I"}, true,
+            LanguageFilter.AlwaysValid.INSTANCE, (byte) 0, null,
+            () -> new RandomAccessFileReadSubstitution(Mode.WRITE0));
+    public static final Factory WRITE_BYTES0 = new Factory(
+            "writeBytes0", "Ljava/io/RandomAccessFile;", "V",
+            new String[]{"Ljava/io/RandomAccessFile;", "[B", "I", "I"}, true,
+            LanguageFilter.AlwaysValid.INSTANCE, (byte) 0, null,
+            () -> new RandomAccessFileReadSubstitution(Mode.WRITE_BYTES0));
 
-    private enum Mode { READ0, GET_FILE_POINTER }
+    private enum Mode { READ0, GET_FILE_POINTER, WRITE0, WRITE_BYTES0 }
 
     private final Mode mode;
     private volatile EspressoContext verifiedContext;
 
     private RandomAccessFileReadSubstitution(Mode mode) {
-        super(mode == Mode.READ0 ? READ0 : GET_FILE_POINTER);
+        super(switch (mode) {
+            case READ0 -> READ0;
+            case GET_FILE_POINTER -> GET_FILE_POINTER;
+            case WRITE0 -> WRITE0;
+            case WRITE_BYTES0 -> WRITE_BYTES0;
+        });
         this.mode = mode;
     }
 
@@ -36,14 +52,30 @@ public final class RandomAccessFileReadSubstitution extends JavaSubstitution {
     @Override @TruffleBoundary public Object invoke(Object[] args) {
         var context = EspressoContext.get(null);
         requireRuntime(context);
-        var self = (StaticObject) args[0];
-        if (mode == Mode.GET_FILE_POINTER) {
-            return context.getTruffleIO().position(self, FDAccess.forRandomAccessFile());
-        }
-        byte[] buffer = new byte[1];
-        int n = context.getTruffleIO().readBytes(
-                self, FDAccess.forRandomAccessFile(), buffer, 0, 1);
-        return n < 0 ? -1 : buffer[0] & 0xff;
+        var self = Checks.nullCheck((StaticObject) args[0], context);
+        var io = context.getTruffleIO();
+        var fdAccess = FDAccess.forRandomAccessFile();
+        return switch (mode) {
+            case GET_FILE_POINTER -> io.position(self, fdAccess);
+            case READ0 -> {
+                byte[] buffer = new byte[1];
+                int n = io.readBytes(self, fdAccess, buffer, 0, 1);
+                yield n < 0 ? -1 : buffer[0] & 0xff;
+            }
+            case WRITE0 -> {
+                byte[] buffer = new byte[]{(byte) ((Integer) args[1]).intValue()};
+                io.writeBytes(self, fdAccess, buffer, 0, 1);
+                yield StaticObject.NULL;
+            }
+            case WRITE_BYTES0 -> {
+                StaticObject guestBytes = Checks.nullCheck((StaticObject) args[1], context);
+                byte[] buffer = guestBytes.unwrap(context.getLanguage());
+                int offset = (Integer) args[2];
+                int length = (Integer) args[3];
+                io.writeBytes(self, fdAccess, buffer, offset, length);
+                yield StaticObject.NULL;
+            }
+        };
     }
 
     private void requireRuntime(EspressoContext context) {
